@@ -103,6 +103,8 @@ export type LaunchDeps = {
   ping?: typeof ping;
   readInfo?: () => ServerInfo | null;
   shutdown?: (port: number) => Promise<void>;
+  /** 브라우저 주소에 붙일 일회용 코드를 서버에서 받는다(실패하면 null: 쿠키가 있으면 그대로 열림) */
+  loginCode?: (port: number) => Promise<string | null>;
   sleep?: (ms: number) => Promise<void>;
   waitMs?: number;
   log?: (line: string) => void;
@@ -118,7 +120,8 @@ export async function launch(d: LaunchDeps): Promise<{ code: number; url: string
   const sleep = d.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const log = d.log ?? ((l: string) => console.log(l));
   const id = tokenId(d.token);
-  const urlFor = (port: number) => `http://localhost:${port}/?t=${d.token}`;
+  const getCode = d.loginCode ?? defaultLoginCode(d.token);
+  const urlFor = async (port: number) => { const c = await getCode(port); return `http://localhost:${port}/${c ? `?c=${c}` : ""}`; };
   const ours = async (): Promise<{ port: number; p: Ping } | null> => {
     const info = readInfo();
     if (!info) return null;
@@ -130,7 +133,7 @@ export async function launch(d: LaunchDeps): Promise<{ code: number; url: string
   if (running) {
     if (running.p.version === d.version || running.p.busy) {
       if (running.p.version !== d.version) log(`이전 버전(${running.p.version}) 화면에서 작업이 실행 중이라 그대로 엽니다. 작업이 끝난 뒤 다시 실행하면 새 버전으로 바뀝니다.`);
-      const url = urlFor(running.port);
+      const url = await urlFor(running.port);
       if (!d.openBrowser(url)) log(`브라우저를 열지 못했습니다. 이 주소를 직접 여세요: http://localhost:${running.port}`);
       return { code: 0, url };
     }
@@ -145,7 +148,7 @@ export async function launch(d: LaunchDeps): Promise<{ code: number; url: string
     await sleep(250);
     const up = await ours();
     if (up && up.p.version === d.version) {
-      const url = urlFor(up.port);
+      const url = await urlFor(up.port);
       if (!d.openBrowser(url)) log(`브라우저를 열지 못했습니다. 이 주소를 직접 여세요: http://localhost:${up.port}`);
       return { code: 0, url };
     }
@@ -153,6 +156,14 @@ export async function launch(d: LaunchDeps): Promise<{ code: number; url: string
   log(`화면 서버를 시작하지 못했습니다. 기록을 확인하세요: ${join(mpHome(), "logs", "server.log")}`);
   return { code: 1, url: null };
 }
+
+const defaultLoginCode = (token: string) => async (port: number): Promise<string | null> => {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/login-code`, { method: "POST", headers: { "x-mp-token": token, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(3000) });
+    const j = await r.json() as { code?: unknown };
+    return r.ok && typeof j.code === "string" && /^[0-9a-f]+$/.test(j.code) ? j.code : null;
+  } catch { return null; }
+};
 
 const defaultShutdown = (token: string) => async (port: number) => {
   try { await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: "POST", headers: { "x-mp-token": token, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(3000) }); } catch { /* 이미 꺼짐 */ }

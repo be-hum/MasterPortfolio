@@ -44,14 +44,21 @@ describe("runtime files (11.7)", () => {
 });
 
 describe("launch (11.7)", () => {
-  const base = { version: "2", token: TOKEN, sleep: async () => {}, log: () => {} };
+  const base = { version: "2", token: TOKEN, sleep: async () => {}, log: () => {}, loginCode: async () => "abc123" };
 
   it("already running, same version: opens the browser only", async () => {
     let spawned = 0; const opened: string[] = [];
     const r = await launch({ ...base, spawnServer: () => { spawned++; }, openBrowser: (u) => { opened.push(u); return true; },
       readInfo: () => ({ port: 4318, pid: 1, version: "2" }), ping: async () => me("2") });
     expect(r.code).toBe(0); expect(spawned).toBe(0);
-    expect(opened).toEqual([`http://localhost:4318/?t=${TOKEN}`]);
+    expect(opened).toEqual(["http://localhost:4318/?c=abc123"]);
+  });
+
+  it("the browser URL never carries the token; without a code it opens the plain address (cookie)", async () => {
+    const opened: string[] = [];
+    await launch({ ...base, loginCode: async () => null, spawnServer: () => {}, openBrowser: (u) => { opened.push(u); return true; },
+      readInfo: () => ({ port: 4317, pid: 1, version: "2" }), ping: async () => me("2") });
+    expect(opened).toEqual(["http://localhost:4317/"]);
   });
 
   it("a stale server.json pointing at another app (different id) is ignored: a new server is spawned", async () => {
@@ -96,6 +103,13 @@ describe("port fallback and ping (11.7)", () => {
       expect(srv.port).not.toBe(busy);
       expect(await ping(srv.port)).toEqual(me("9"));
       expect(await ping(busy, 300)).toBeNull();
+      // 실제 서버에서 일회용 코드를 받아 연다(토큰은 주소에 없음)
+      const opened: string[] = [];
+      const r = await launch({ version: "9", token: TOKEN, sleep: async () => {}, log: () => {}, spawnServer: () => {}, openBrowser: (u) => { opened.push(u); return true; },
+        readInfo: () => ({ port: srv.port, pid: 1, version: "9" }) });
+      expect(r.code).toBe(0);
+      expect(opened[0]).toMatch(new RegExp(`^http://localhost:${srv.port}/\\?c=[0-9a-f]{48}$`));
+      expect(opened[0]).not.toContain(TOKEN);
     } finally { await srv.close(); blocker.close(); }
   });
 });

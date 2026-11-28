@@ -55,28 +55,86 @@ describe("mp ui server (11.5)", () => {
     expect(good.json.job).toBeNull();
   });
 
-  it("page: ?t= sets an HttpOnly SameSite cookie and redirects to a clean URL; / needs the cookie; APIs ignore the cookie", async () => {
+  it("page: a one-time ?c= code sets an HttpOnly SameSite cookie (not the token) and redirects; / needs the cookie; APIs ignore the cookie", async () => {
     const { srv } = await setup();
     const base = `http://127.0.0.1:${srv.port}`;
-    const bad = await fetch(`${base}/?t=bad`, { redirect: "manual" });
-    expect(bad.status).toBe(401);
-    expect(await bad.text()).toContain("바로가기로 열어 주세요");
+    // 예전 방식(?t=토큰)과 틀린 코드는 열리지 않는다
+    for (const q of [`?t=${TOKEN}`, "?c=bad"]) {
+      const bad = await fetch(`${base}/${q}`, { redirect: "manual" });
+      expect(bad.status).toBe(401);
+      expect(await bad.text()).toContain("바로가기로 열어 주세요");
+    }
     expect((await fetch(`${base}/`, { redirect: "manual" })).status).toBe(401);
-    const r = await fetch(`${base}/?t=${TOKEN}`, { redirect: "manual" });
+    // 일회용 코드는 토큰 원본 헤더로만 받는다
+    expect((await fetch(`${base}/api/login-code`, { method: "POST" })).status).toBe(401);
+    const code = (await (await fetch(`${base}/api/login-code`, { method: "POST", headers: { "x-mp-token": TOKEN } })).json()).code as string;
+    expect(code).toMatch(/^[0-9a-f]{48}$/);
+    const r = await fetch(`${base}/?c=${code}`, { redirect: "manual" });
     expect(r.status).toBe(302);
     expect(r.headers.get("location")).toBe("/");
     const cookie = r.headers.get("set-cookie")!;
-    expect(cookie).toMatch(/^mp_t=[^;]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=\d+$/);
-    const page = await fetch(`${base}/`, { headers: { cookie: cookie.split(";")[0] } });
+    expect(cookie).toMatch(/^mp_t=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=\d+$/);
+    expect(cookie).not.toContain(TOKEN);
+    const jar = cookie.split(";")[0];
+    // 같은 코드는 한 번만: 쿠키 없이 다시 쓰면 거절, 쿠키가 있으면(기록에서 다시 연 경우) 그냥 열림
+    expect((await fetch(`${base}/?c=${code}`, { redirect: "manual" })).status).toBe(401);
+    expect((await fetch(`${base}/?c=${code}`, { redirect: "manual", headers: { cookie: jar } })).status).toBe(302);
+    const page = await fetch(`${base}/`, { headers: { cookie: jar } });
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain(TOKEN);
+    const html = await page.text();
+    // 화면에는 토큰 원본이 아니라 이 서버에서만 쓰는 화면 키가 들어간다. 그 키로 API를 부를 수 있지만 일회용 코드는 못 받는다
+    expect(html).not.toContain(TOKEN);
+    const key = html.replace("<!doctype html><title>x</title>", "");
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect((await fetch(`${base}/api/state`, { headers: { "x-mp-token": key } })).status).toBe(200);
+    expect((await fetch(`${base}/api/login-code`, { method: "POST", headers: { "x-mp-token": key } })).status).toBe(401);
     expect(page.headers.get("cache-control")).toBe("no-store");
     expect(page.headers.get("x-frame-options")).toBe("DENY");
     expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     expect((await fetch(`${base}/`, { headers: { cookie: "mp_t=" + "0".repeat(64) } })).status).toBe(401);
+    expect((await fetch(`${base}/`, { headers: { cookie: "mp_t=" + TOKEN } })).status).toBe(401);
     // 쿠키만으로는 API를 부를 수 없다(헤더 필요)
-    expect((await fetch(`${base}/api/state`, { headers: { cookie: cookie.split(";")[0] } })).status).toBe(401);
-    expect((await fetch(`${base}/api/decide`, { method: "POST", headers: { cookie: cookie.split(";")[0], "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+    expect((await fetch(`${base}/api/state`, { headers: { cookie: jar } })).status).toBe(401);
+    expect((await fetch(`${base}/api/decide`, { method: "POST", headers: { cookie: jar, "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+  });
+
+  it("expired login codes are refused", async () => {
+    const { srv } = await setup();
+    const base = `http://127.0.0.1:${srv.port}`;
+    const code = (await (await fetch(`${base}/api/login-code`, { method: "POST", headers: { "x-mp-token": TOKEN } })).json()).code as string;
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+    expect((await fetch(`${base}/?c=${code}`, { redirect: "manual" })).status).toBe(401);
+  });
+
+  it("idle shutdown: no page requests and no job for idleMs → onShutdown; requests keep it alive", async () => {
+    const out = await mkTmp("mp-out-"); dirs.push(out);
+    let shut = 0;
+    const srv = await startUiServer({ out, token: TOKEN, cliPath: "x.js", html: () => "x", onShutdown: () => { shut++; }, idleMs: 300, idleCheckMs: 20 });
+    closers.push(srv.close);
+    const hb = () => fetch(`http://127.0.0.1:${srv.port}/api/heartbeat`, { headers: { "x-mp-token": TOKEN } });
+    for (let i = 0; i < 8; i++) { expect((await hb()).status).toBe(200); await new Promise((r) => setTimeout(r, 80)); }
+    expect(shut).toBe(0);
+    // ping(실행기)은 화면 요청으로 치지 않는다
+    for (let i = 0; i < 20 && !shut; i++) { await fetch(`http://127.0.0.1:${srv.port}/api/ping`); await new Promise((r) => setTimeout(r, 50)); }
+    expect(shut).toBe(1);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(shut).toBe(1);
+  });
+
+  it("idleMs 0 or missing never shuts down", async () => {
+    const out = await mkTmp("mp-out-"); dirs.push(out);
+    let shut = 0;
+    const srv = await startUiServer({ out, token: TOKEN, cliPath: "x.js", html: () => "x", onShutdown: () => { shut++; }, idleMs: 0, idleCheckMs: 10 });
+    closers.push(srv.close);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(shut).toBe(0);
+  });
+
+  it("heartbeat works in setup mode too", async () => {
+    const srv = await startUiServer({ out: null, token: TOKEN, cliPath: "x.js", html: () => "x" });
+    closers.push(srv.close);
+    expect((await fetch(`http://127.0.0.1:${srv.port}/api/heartbeat`, { headers: { "x-mp-token": TOKEN } })).status).toBe(200);
   });
 
   it("ping answers without auth: app, version, token id (not the token), busy", async () => {
@@ -324,7 +382,7 @@ describe("mp ui server (11.5)", () => {
     const out = await mkTmp("mp-out-"); dirs.push(out); process.env.MP_OUTPUT_DIR = out;
     const r = await runUi({ open: false, cliPath: "unused.js" });
     closers.push(r.close!);
-    expect(r.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?t=[0-9a-f]{64}$/);
+    expect(r.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?c=[0-9a-f]{48}$/);
     expect((await fetch(r.url!, { redirect: "manual" })).status).toBe(302);
   });
 });

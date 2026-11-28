@@ -985,12 +985,23 @@ function shutdown() {
   if (busy()) return;
   api("POST", "/api/shutdown", {}).then(function () {
     document.body.textContent = "";
-    var box = el("div", { class: "bye" }, [
-      el("h1", { text: "MasterPortfolio를 종료했습니다" }),
-      el("p", { text: "이 탭을 닫아도 됩니다. 다시 열려면 MasterPortfolio.bat을 실행하세요." })
-    ]);
-    document.body.appendChild(box);
+    byeScreen("MasterPortfolio를 종료했습니다", "이 탭을 닫아도 됩니다. 다시 열려면 바탕 화면·시작 메뉴의 MasterPortfolio 바로가기를 실행하세요.");
   }, netErr);
+}
+function byeScreen(title, text) {
+  S.gone = true;
+  document.body.textContent = "";
+  document.body.appendChild(el("div", { class: "bye" }, [el("h1", { text: title }), el("p", { text: text })]));
+}
+/* 열린 화면이 1분마다 서버에 알린다. 서버는 30분 동안 아무 화면도 없고 작업도 없으면 스스로 꺼진다(11.7) */
+function heartbeat() {
+  if (S.gone) return;
+  api("GET", "/api/heartbeat").then(function (r) {
+    // 서버가 다시 시작돼 화면 키가 바뀌었다: 새로 불러온다(쿠키로 다시 열림)
+    if (r.status === 401) location.reload();
+  }, function () {
+    byeScreen("MasterPortfolio가 꺼져 있습니다", "화면을 30분 넘게 열어 두지 않았거나 프로그램이 종료되었습니다. 바탕 화면·시작 메뉴의 MasterPortfolio 바로가기를 다시 실행하세요.");
+  });
 }
 
 /* ---------- 새 폴더 제안(WSL 등): 화면을 열 때 한 번 ---------- */
@@ -1360,7 +1371,7 @@ function helpView() {
       faq("macOS에서 폴더를 못 읽어요", "시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더(또는 전체 디스크 접근 권한)에서 터미널을 허용하세요."),
       faq("즐겨찾기로 열었더니 '바로가기로 열어 주세요'가 나와요", "처음 한 번은 MasterPortfolio 바로가기(실행 파일)로 열어야 이 브라우저가 연결됩니다. 다른 브라우저도 마찬가지입니다."),
       faq("주소가 4317이 아니에요", "다른 프로그램이 4317 포트를 쓰고 있으면 4318~4327 중 빈 번호를 씁니다. 바로가기로 열면 항상 맞는 주소로 열립니다."),
-      faq("프로그램을 끄거나 다시 시작하려면", "작업 바의 [종료]를 누르면 꺼집니다. 다시 쓰려면 바로가기를 실행하세요. 화면을 닫기만 하면 뒤에서 계속 실행되고 있어 즐겨찾기로 다시 열 수 있습니다.")
+      faq("프로그램을 끄거나 다시 시작하려면", "작업 바의 [종료]를 누르면 꺼집니다. 다시 쓰려면 바로가기를 실행하세요. 화면을 닫기만 하면 뒤에서 계속 실행되다가, 30분 동안 열린 화면이 없고 작업도 없으면 스스로 꺼집니다. 꺼진 뒤 즐겨찾기로 열면 연결할 수 없다고 나오니 바로가기를 다시 실행하세요.")
     ])
   ])];
 }
@@ -1425,6 +1436,9 @@ if (LIVE) {
   window.addEventListener("hashchange", function () { route(false); });
   route(true);
   load();
+  setInterval(heartbeat, 60000);
+  // 오래 숨겨 둔 탭으로 돌아오면 바로 확인한다
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) heartbeat(); });
 }
 else {
   var data = JSON.parse($("data").textContent);

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -49,7 +49,11 @@ export type UiServerOptions = { out: string | null; port?: number; token: string
   /** 차례로 시도할 포트(사용 중이면 다음). 없으면 port 하나(또는 무작위) */
   ports?: number[];
   /** /api/ping이 알려 줄 버전(백그라운드 실행기의 같은 버전 확인용) */
-  version?: string };
+  version?: string;
+  /** 화면이 이만큼(ms) 아무 요청도 하지 않고 작업도 없으면 onShutdown(백그라운드 서버). 0·없음이면 끄지 않음 */
+  idleMs?: number;
+  /** 자동 종료를 확인하는 간격(테스트용, 기본 60초) */
+  idleCheckMs?: number };
 export type JobProgress = { stage: string; done: number; total: number; overall: number | null; etaSec: number | null };
 export type JobState = { kind: string; running: boolean; code: number | null; lines: string[]; progress: JobProgress | null;
   /** 완료 요약: 작업이 보낸 @@summary, 없으면 마지막 표준 출력 줄 */
@@ -60,6 +64,9 @@ export type JobState = { kind: string; running: boolean; code: number | null; li
   step: { index: number; count: number; kind: string } | null };
 
 const COOKIE = "mp_t";
+/** 쿠키에는 토큰 원본 대신 토큰에서 만든 값을 넣는다(쿠키는 포트를 가리지 않아 다른 localhost 서버로도 전송되므로) */
+export const cookieValue = (token: string) => createHmac("sha256", token).update("mp-cookie-v1").digest("hex");
+const LOGIN_CODE_MS = 60_000;
 function cookieOf(req: IncomingMessage): string | null {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [k, ...v] = part.trim().split("=");
@@ -129,8 +136,27 @@ const obj = (b: unknown): Record<string, unknown> => {
   return b as Record<string, unknown>;
 };
 
-export async function startUiServer(o: UiServerOptions): Promise<{ url: string; port: number; close(): Promise<void> }> {
+export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): string; port: number; close(): Promise<void> }> {
   const { token } = o;
+  // 화면에 넣는 API 키는 이 서버 프로세스에서만 유효(다시 시작하면 바뀜). 실행기·테스트는 토큰 원본도 쓸 수 있다
+  const sessionKey = randomBytes(32).toString("hex");
+  const cookie = cookieValue(token);
+  // 브라우저를 열 때 주소에 붙이는 일회용 코드(60초, 한 번만): 주소·방문 기록에 토큰이 남지 않게
+  const loginCodes = new Map<string, number>();
+  const mintCode = () => {
+    const now = Date.now();
+    for (const [c, exp] of loginCodes) if (exp < now) loginCodes.delete(c);
+    const c = randomBytes(24).toString("hex");
+    loginCodes.set(c, now + LOGIN_CODE_MS);
+    return c;
+  };
+  const useCode = (c: string) => {
+    const exp = loginCodes.get(c);
+    if (exp === undefined) return false;
+    loginCodes.delete(c);
+    return exp >= Date.now();
+  };
+  let lastSeen = Date.now();
   let out: string | null = o.out;
   const sd = o.setupDeps ?? {};
   let picking = false;
@@ -191,7 +217,8 @@ export async function startUiServer(o: UiServerOptions): Promise<{ url: string; 
       if (fromStdout && l.trim()) j.lastOut = l.trim();
       j.lines.push(l); if (j.lines.length > MAX_LINES) j.lines.splice(0, j.lines.length - MAX_LINES);
     };
-    const finish = (code: number | null) => { j.running = false; j.code = code ?? 1; j.child = null; };
+    // 작업이 끝난 뒤에도 바로 꺼지지 않게(결과를 볼 시간) 자동 종료 시계를 다시 잰다
+    const finish = (code: number | null) => { j.running = false; j.code = code ?? 1; j.child = null; lastSeen = Date.now(); };
     // 연쇄 작업은 앞 작업이 성공해야 다음으로 간다(실패·예산 중단·[중지]면 거기서 멈춤)
     const runStep = () => {
       const k = j.stepKinds[j.step];
@@ -258,7 +285,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ url: string; 
     }, o.masterDelayMs ?? 400);
   };
 
-  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status"]);
+  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/heartbeat"]);
   const busyErr = () => new HttpError(409, "작업 실행 중에는 수정할 수 없습니다. 끝난 뒤 다시 시도하세요.");
 
   async function settingsPost(b: Record<string, unknown>, dir: string) {
@@ -297,6 +324,8 @@ export async function startUiServer(o: UiServerOptions): Promise<{ url: string; 
   }
 
   async function api(req: IncomingMessage, res: ServerResponse, path: string, method: string) {
+    // 열린 화면이 주기적으로 보내는 신호(자동 종료 판단용). 모든 인증된 요청이 lastSeen을 갱신한다
+    if (path === "/api/heartbeat") return send(res, 200, { ok: true });
     if (out === null && !SETUP_OPEN.has(path)) {
       if (path === "/api/state" && method === "GET") return send(res, 200, { ok: true, setup: true });
       throw needSetup();
@@ -528,18 +557,27 @@ export async function startUiServer(o: UiServerOptions): Promise<{ url: string; 
       if (rawPath === "/api/ping" && method === "GET") return send(res, 200, { app: APP_ID, version: o.version ?? "dev", id: tokenId(token), busy: !!job?.running });
       if (rawPath === "/" || rawPath === "/index.html") {
         if (method !== "GET") throw new HttpError(405, "허용되지 않는 메서드입니다.");
-        const t = new URL(req.url ?? "/", "http://localhost").searchParams.get("t");
-        // 주소의 토큰 → 쿠키로 바꾸고 깨끗한 주소로 이동(즐겨찾기 가능). 쿠키는 페이지를 여는 데만 쓰고, API는 페이지 안의 토큰 헤더로만 받는다
-        if (t !== null) {
-          if (!sameToken(t, token)) return sendLocked(res);
-          res.writeHead(302, { "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'", location: "/", "set-cookie": `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, "cache-control": "no-store" });
+        const code = new URL(req.url ?? "/", "http://localhost").searchParams.get("c");
+        const hasCookie = sameToken(cookieOf(req), cookie);
+        // 주소의 일회용 코드 → 쿠키로 바꾸고 깨끗한 주소로 이동(즐겨찾기 가능). 이미 쓴 코드라도 쿠키가 있으면 그냥 연다(기록에서 다시 연 경우)
+        if (code !== null) {
+          if (!useCode(code) && !hasCookie) return sendLocked(res);
+          res.writeHead(302, { "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'", location: "/", "set-cookie": `${COOKIE}=${cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, "cache-control": "no-store" });
           return res.end();
         }
-        if (!sameToken(cookieOf(req), token)) return sendLocked(res);
-        return send(res, 200, o.html(token), "text/html; charset=utf-8");
+        if (!hasCookie) return sendLocked(res);
+        lastSeen = Date.now();
+        return send(res, 200, o.html(sessionKey), "text/html; charset=utf-8");
       }
       if (rawPath.startsWith("/api/") || rawPath.startsWith("/files/")) {
-        if (!sameToken(req.headers["x-mp-token"], token)) throw new HttpError(401, "토큰이 올바르지 않습니다.");
+        const h = req.headers["x-mp-token"];
+        // 실행기가 브라우저 주소용 일회용 코드를 받는다(토큰 원본만, 화면 키로는 안 됨)
+        if (rawPath === "/api/login-code" && method === "POST") {
+          if (!sameToken(h, token)) throw new HttpError(401, "토큰이 올바르지 않습니다.");
+          return send(res, 200, { code: mintCode() });
+        }
+        if (!sameToken(h, token) && !sameToken(h, sessionKey)) throw new HttpError(401, "토큰이 올바르지 않습니다.");
+        lastSeen = Date.now();
         if (rawPath.startsWith("/api/")) return api(req, res, rawPath, method);
         if (method !== "GET") throw new HttpError(405, "허용되지 않는 메서드입니다.");
         return serveFile(res, rawPath);
@@ -562,9 +600,22 @@ export async function startUiServer(o: UiServerOptions): Promise<{ url: string; 
     }
   }
   port = (server.address() as AddressInfo).port;
+  // 자동 종료: 화면이 오래 열려 있지 않고(요청 없음) 작업·폴더 선택도 없으면 스스로 끈다
+  let idleTimer: NodeJS.Timeout | null = null;
+  if (o.idleMs && o.idleMs > 0) {
+    idleTimer = setInterval(() => {
+      if (job?.running || picking || Date.now() - lastSeen < o.idleMs!) return;
+      if (idleTimer) clearInterval(idleTimer);
+      idleTimer = null;
+      console.log(`[${new Date().toISOString()}] ${Math.round(o.idleMs! / 60000)}분 동안 화면이 열려 있지 않아 자동으로 종료합니다.`);
+      o.onShutdown?.();
+    }, o.idleCheckMs ?? 60_000);
+    idleTimer.unref();
+  }
   return {
-    url: `http://127.0.0.1:${port}/?t=${token}`, port,
+    loginUrl: () => `http://127.0.0.1:${port}/?c=${mintCode()}`, port,
     close: () => new Promise<void>((ok) => {
+      if (idleTimer) clearInterval(idleTimer);
       if (job?.child) killTree(job.child);
       if (masterTimer) clearTimeout(masterTimer);
       server.close(() => ok());

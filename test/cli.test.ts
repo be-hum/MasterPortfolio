@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { main } from "../src/cli.js";
+import { VERSION } from "../src/version.js";
 
 describe("cli", () => {
   it("prints version and exits 0", async () => {
@@ -9,7 +10,7 @@ describe("cli", () => {
     try {
       expect(await main(["node", "mp", "--version"])).toBe(0);
     } finally { (process.stdout as any).write = orig; }
-    expect(out.join("")).toContain("0.4.0");
+    expect(out.join("")).toContain(VERSION);
   });
 });
 

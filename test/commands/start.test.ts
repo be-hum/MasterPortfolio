@@ -15,11 +15,28 @@ describe("mp start (launcher, 11.7)", () => {
       token: "a".repeat(64), spawnServer: () => { spawned++; up = true; }, openBrowser: (u) => { opened.push(u); return true; },
       readInfo: () => (up ? { port: 4317, pid: 1, version: "x" } : null),
       ping: async () => (up ? { app: "MasterPortfolio", version: (await import("../../src/version.js")).VERSION, id: (await import("../../src/ui/runtime.js")).tokenId("a".repeat(64)), busy: false } : null),
-      sleep: async () => {},
+      sleep: async () => {}, loginCode: async () => "c0de",
     });
     expect(code).toBe(0);
     expect(spawned).toBe(1);
-    expect(opened).toEqual([`http://localhost:4317/?t=${"a".repeat(64)}`]);
+    expect(opened).toEqual(["http://localhost:4317/?c=c0de"]);
+  });
+});
+
+describe("macOS terminal close after launch", () => {
+  it("only on darwin with a valid tty: spawns a detached osascript with the tty as the last arg", async () => {
+    const { closeMacTerminal } = await import("../../src/commands/start.js");
+    const calls: { cmd: string; args: string[]; opts: any }[] = [];
+    const fake = ((cmd: string, args: string[], opts: any) => { calls.push({ cmd, args, opts }); return { on() {}, unref() {} }; }) as any;
+    expect(closeMacTerminal({ MP_TERMINAL_TTY: "/dev/ttys003" }, "win32", fake)).toBe(false);
+    expect(closeMacTerminal({}, "darwin", fake)).toBe(false);
+    expect(closeMacTerminal({ MP_TERMINAL_TTY: "not a tty" }, "darwin", fake)).toBe(false);
+    expect(closeMacTerminal({ MP_TERMINAL_TTY: "/dev/ttys003\"; rm -rf" }, "darwin", fake)).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(closeMacTerminal({ MP_TERMINAL_TTY: "/dev/ttys003" }, "darwin", fake)).toBe(true);
+    expect(calls[0].cmd).toBe("osascript");
+    expect(calls[0].args.at(-1)).toBe("/dev/ttys003");
+    expect(calls[0].opts).toMatchObject({ detached: true, stdio: "ignore" });
   });
 });
 
@@ -42,5 +59,16 @@ describe("mp serve (11.7)", () => {
     expect(j.app).toBe("MasterPortfolio");
     await close(); expect(await done).toBe(0);
     expect(readServerInfo()).toBeNull();
+  });
+});
+
+describe("idle minutes (MP_IDLE_MINUTES)", () => {
+  it("defaults to 30, accepts 0 (off) and numbers, ignores junk", async () => {
+    const { idleMinutes } = await import("../../src/commands/ui.js");
+    expect(idleMinutes({})).toBe(30);
+    expect(idleMinutes({ MP_IDLE_MINUTES: "0" })).toBe(0);
+    expect(idleMinutes({ MP_IDLE_MINUTES: "90" })).toBe(90);
+    expect(idleMinutes({ MP_IDLE_MINUTES: "abc" })).toBe(30);
+    expect(idleMinutes({ MP_IDLE_MINUTES: "-5" })).toBe(30);
   });
 });

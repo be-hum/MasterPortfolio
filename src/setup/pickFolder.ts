@@ -7,7 +7,8 @@ export class PickUnavailable extends Error {
 }
 
 const defaultRun: Runner = (file, args, env) => new Promise((resolve, reject) => {
-  execFile(file, args, { env, windowsHide: false, encoding: "utf8", maxBuffer: 1 << 20 }, (err, stdout) => {
+  // 화면 서버는 콘솔 없이 돌므로 창을 숨기지 않으면 PowerShell 콘솔 창이 선택 창 옆에 새로 뜬다(Windows에서 확인). 숨겨도 선택 창은 그대로 뜬다
+  execFile(file, args, { env, windowsHide: true, encoding: "utf8", maxBuffer: 1 << 20 }, (err, stdout) => {
     if (!err) return resolve({ code: 0, stdout });
     const code = (err as NodeJS.ErrnoException & { code?: unknown }).code;
     if (typeof code === "number") return resolve({ code, stdout: stdout ?? "" });
