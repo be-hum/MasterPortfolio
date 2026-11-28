@@ -94,5 +94,7 @@ export async function main(argv: string[]): Promise<number> {
 
 const invokedPath = (() => { try { return realpathSync(process.argv[1] ?? ""); } catch { return ""; } })();
 if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
-  main(process.argv).then((code) => process.exit(code));
+  // 실행기(start)는 자연 종료: 방금 끝난 fetch가 있을 때 process.exit()하면 Windows Node 24에서
+  // "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)"로 비정상 종료된다(실제 Windows에서 확인). 남는 핸들이 없어 바로 끝난다
+  main(process.argv).then((code) => { if (process.argv[2] === "start") process.exitCode = code; else process.exit(code); });
 }
