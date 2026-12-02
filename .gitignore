@@ -7,3 +7,6 @@ dist/
 release/
 .superpowers/
 .claude/handoffs/
+.env
+.env.*
+!.env.example

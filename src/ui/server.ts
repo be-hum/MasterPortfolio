@@ -22,7 +22,10 @@ import { isoNow } from "../store/cards.js";
 import { defaultConfig, loadConfig, saveConfig } from "../config/config.js";
 import { killTree, spawnGroupOptions } from "./killTree.js";
 import { APP_ID, tokenId } from "./runtime.js";
-import { refreshMaster } from "../commands/master.js";
+import { refreshMaster, writeMasterFiles } from "../commands/master.js";
+import { downloadMasterRecord, isValidUserId, resolveCloudConfig, uploadMasterRecord, type FetchLike } from "../cloud/client.js";
+import { join } from "node:path";
+import { writeFileAtomic } from "../core/atomicWrite.js";
 import { CHAIN, PROGRESS_PREFIX, SUMMARY_PREFIX, chainProgress, etaSeconds, overallProgress, type ProgressEvent } from "../core/progress.js";
 
 export type SetupDeps = {
@@ -36,6 +39,9 @@ export type SetupDeps = {
   claudeVersion?: () => Promise<string | null>;
   /** 에이전트(Claude) 연결·로그인 확인 */
   probe?: (config: Awaited<ReturnType<typeof loadConfig>>) => Promise<AgentProbe>;
+  /** 클라우드 설정·fetch 테스트 주입 */
+  cloudConfig?: () => ReturnType<typeof resolveCloudConfig>;
+  cloudFetch?: FetchLike;
 };
 export type FolderHint = { path: string; label: string; kind?: string };
 /** 화면을 열 때 알릴 폴더: 클라우드(OneDrive 등)·다른 드라이브·WSL. 이름 검색(느림)은 하지 않는다 */
@@ -100,6 +106,10 @@ const UiEdit = z.object({
   contribution: z.enum(CONTRIBUTIONS).nullable(), category: z.enum(CATEGORIES).nullable(),
   keywords: z.array(z.string()), outcome_keywords: z.array(z.string()), skills: z.array(z.string()), metrics: z.array(z.string()),
 }).partial().strict();
+const CloudSyncBody = z.object({
+  action: z.enum(["upload", "download"]),
+  userId: z.string().refine(isValidUserId, "유효하지 않은 userId입니다.").optional(),
+}).strict();
 
 class HttpError extends Error { constructor(public status: number, msg: string, public extra: Record<string, unknown> = {}) { super(msg); } }
 
@@ -366,6 +376,12 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       }
       return send(res, 200, { ok: true, agent: await probeCache });
     }
+    if (path === "/api/cloud/status" && method === "GET") {
+      const cfg = (sd.cloudConfig ?? resolveCloudConfig)();
+      return send(res, 200, cfg
+        ? { ok: true, configured: true, userId: cfg.userId, bucket: cfg.bucket ?? null, region: cfg.region }
+        : { ok: true, configured: false, userId: null, bucket: null, region: null });
+    }
     if (path === "/api/settings" && method === "GET") {
       const dir = cur();
       const c = await loadConfig(dir);
@@ -473,6 +489,23 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       job.stopped = true; killTree(job.child);
       return send(res, 200, { ok: true, job: jobState() });
     }
+    if (path === "/api/cloud/sync") return serial(async () => {
+      const dir = cur();
+      if (job?.running) throw busyErr();
+      const parsed = CloudSyncBody.safeParse(b);
+      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? "요청 형식이 올바르지 않습니다.");
+      const cfg = (sd.cloudConfig ?? resolveCloudConfig)();
+      if (!cfg) throw new HttpError(400, ".env 클라우드 설정(MP_API_BASE_URL, MP_API_KEY, MP_USER_ID)이 없습니다.");
+      if (parsed.data.action === "upload") {
+        const { count, jsonPath } = await writeMasterFiles(dir);
+        const raw = await readFile(jsonPath, "utf8");
+        const up = await uploadMasterRecord(cfg, raw, parsed.data.userId, sd.cloudFetch);
+        return send(res, 200, { ok: true, action: "upload", count, ...up });
+      }
+      const dl = await downloadMasterRecord(cfg, parsed.data.userId, sd.cloudFetch);
+      await writeFileAtomic(join(dir, "master-record.json"), dl.raw.endsWith("\n") ? dl.raw : `${dl.raw}\n`);
+      return send(res, 200, { ok: true, action: "download", bucket: dl.bucket, key: dl.key, bytes: Buffer.byteLength(dl.raw, "utf8"), data: dl.data });
+    });
     // 작업(자식 프로세스)이 카드를 쓰는 동안에는 UI 쓰기를 막는다(서로의 저장이 편집으로 오인되지 않게)
     // 카드를 바꾸는 쓰기 뒤에는 master.md·master.html을 곧 다시 만든다(화면에서 채택해도 master가 늘 최신)
     if (MASTER_WRITES.has(path)) scheduleMaster();

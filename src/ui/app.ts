@@ -404,6 +404,7 @@ var S = {
   view: "category", statuses: DEFAULT_STATUSES ? DEFAULT_STATUSES.slice() : null, contribs: [], q: "", todo: null,
   sel: null, open: null, order: [], activeG: null, checked: {}, skipped: {}, drafts: {},
   editing: false, form: null, form0: null, fileView: null, showLog: false, polling: false, menu: false,
+  cloud: null, cloudBusy: false,
   route: LIVE ? null : "exp"
 };
 
@@ -468,7 +469,7 @@ function load() {
     else {
       S.error = null; S.exps = r.json.experiences || []; S.output = r.json.output || ""; S.job = r.json.job || null; S.lastScan = r.json.lastScan || null; S.scopeQuestions = r.json.scopeQuestions || 0;
       if (busy()) ensurePoll();
-      if (!S.hintsAsked) { S.hintsAsked = true; fetchHints(); fetchAgent(false); }
+      if (!S.hintsAsked) { S.hintsAsked = true; fetchHints(); fetchAgent(false); fetchCloudStatus(); }
     }
     renderPrint(); render();
     if (S.settings) renderSettings(); // 작업이 끝나면 저장·초기화 버튼을 다시 켠다
@@ -1375,19 +1376,40 @@ function helpView() {
     ])
   ])];
 }
+function fetchCloudStatus() {
+  return api("GET", "/api/cloud/status").then(function (r) {
+    if (r.ok && r.json) S.cloud = r.json;
+    if (S.route === "master") renderView();
+  }, function () { /* 무시 */ });
+}
+function syncCloud(action) {
+  if (S.cloudBusy) return;
+  S.cloudBusy = true; renderView();
+  api("POST", "/api/cloud/sync", { action: action }).then(function (r) {
+    S.cloudBusy = false;
+    if (!r.ok) { toast(errMsg(r), "err"); renderView(); return; }
+    var d = r.json || {};
+    toast(action === "upload" ? "S3 업로드 완료 (" + d.key + ")" : "S3 내려받기 완료 (" + d.key + ")");
+    renderView();
+  }, function () { S.cloudBusy = false; netErr(); renderView(); });
+}
 function masterView() {
   var ad = S.exps.filter(function (e) { return e.review === "adopted"; });
   var path = S.output ? S.output.replace(/[\\/]+$/, "") + (S.output.indexOf("\\") >= 0 ? "\\" : "/") + "master.html" : "master.html";
+  var cloudOk = !!(S.cloud && S.cloud.configured);
+  var cloudTitle = cloudOk ? "대상 사용자: " + S.cloud.userId + (S.cloud.bucket ? " (" + S.cloud.bucket + ")" : "") : ".env 클라우드 설정 필요";
   var bar = el("div", { class: "doc-bar" }, [
     el("h1", { class: "h2", style: "margin:0;font-size:20px", text: "Master Record" }),
     el("span", { class: "grow" }),
+    el("button", { type: "button", class: "btn", "data-k": "master:sync-up", disabled: !cloudOk || S.cloudBusy || busy(), title: cloudTitle, onclick: function () { syncCloud("upload"); }, text: S.cloudBusy ? "동기화 중…" : "S3 업로드" }),
+    el("button", { type: "button", class: "btn", "data-k": "master:sync-down", disabled: !cloudOk || S.cloudBusy || busy(), title: cloudTitle, onclick: function () { syncCloud("download"); }, text: "S3 내려받기" }),
     el("button", { type: "button", class: "btn", "data-k": "master:copy", title: path, onclick: function (ev) { copy(path, ev.currentTarget); }, text: "master.html 위치 복사" }),
     el("button", { type: "button", class: "btn primary", "data-k": "master:print", disabled: !ad.length, onclick: function () { window.print(); }, text: "인쇄·PDF" })
   ]);
   if (!ad.length) return [bar, emptyBox("채택한 경험이 없습니다", "경험 화면에서 이력서에 쓸 경험을 [채택]하면 여기에 Master Record가 만들어집니다.")];
   var D = el("article", { class: "doc", "aria-label": "Master Record 미리보기" });
   buildDoc(D);
-  return [bar, el("p", { class: "muted small", style: "max-width:820px;margin:0 auto 10px", text: "채택·답변·편집할 때마다 결과 폴더의 master.md·master.html도 자동으로 다시 만들어집니다. 경험별 한 줄·STAR 복사는 경험 화면의 상세에서 할 수 있습니다." }), D];
+  return [bar, el("p", { class: "muted small", style: "max-width:820px;margin:0 auto 10px", text: "채택·답변·편집할 때마다 결과 폴더의 master.md·master.html·master-record.json도 자동으로 다시 만들어집니다." + (cloudOk ? " · S3 사용자: " + S.cloud.userId : "") }), D];
 }
 /* ---------- 키보드·초기화 ---------- */
 function editable(t) { return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable); }

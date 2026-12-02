@@ -1,0 +1,19 @@
+{
+  "name": "jd-chatbot",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Standalone Amazon Bedrock JD Chatbot client (CLI + Web UI) backed by S3 Master Record",
+  "bin": {
+    "jd-chat": "dist/src/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test dist/test/*.test.js",
+    "start": "node dist/src/cli.js --ui",
+    "chat": "node dist/src/cli.js"
+  }
+}
