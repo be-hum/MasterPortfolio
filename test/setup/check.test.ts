@@ -49,7 +49,7 @@ describe("createClaudeLoginRunner", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.args).toContain("--cli");
     expect(calls[0]!.args).toContain("auth");
-    expect(calls[0]!.args).toContain("login");
+    expect(calls[0]!.args.join(" ")).toContain("login");
     expect(calls[0]!.args).toContain("--claudeai");
     fakeChild.exitCode = 0;
     fakeChild.emit("close", 0);

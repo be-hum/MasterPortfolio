@@ -93,15 +93,15 @@ describe("defaultOutputDir", () => {
 });
 
 describe("ensureClaudeOnPath", () => {
-  it("appends existing known install dirs once (posix), keeps PATH otherwise", async () => {
+  it("appends existing known install dirs once, keeps PATH otherwise", async () => {
     const { ensureClaudeOnPath } = await import("../../src/setup/check.js");
     const { mkdtempSync, mkdirSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
-    ensureClaudeOnPath(env, "linux");
+    ensureClaudeOnPath(env, process.platform);
     const once = env.PATH!;
-    ensureClaudeOnPath(env, "linux");
+    ensureClaudeOnPath(env, process.platform);
     expect(env.PATH).toBe(once);
     expect(once.startsWith("/usr/bin")).toBe(true);
     void mkdtempSync; void mkdirSync; void tmpdir; void join;
