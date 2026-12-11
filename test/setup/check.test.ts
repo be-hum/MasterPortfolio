@@ -47,10 +47,11 @@ describe("createClaudeLoginRunner", () => {
     expect(res.running).toBe(true);
     expect(res.agent).toBe("claude");
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.args).toContain("--cli");
-    expect(calls[0]!.args).toContain("auth");
-    expect(calls[0]!.args.join(" ")).toContain("login");
-    expect(calls[0]!.args).toContain("--claudeai");
+    const cmdStr = calls[0]!.args.join(" ");
+    expect(cmdStr).toContain("--cli");
+    expect(cmdStr).toContain("auth");
+    expect(cmdStr).toContain("login");
+    expect(cmdStr).toContain("--claudeai");
     fakeChild.exitCode = 0;
     fakeChild.emit("close", 0);
   });
@@ -101,7 +102,7 @@ describe("createClaudeLoginRunner", () => {
     const started = await r.start("codex");
     expect(started.started).toBe(true);
     expect(started.agent).toBe("codex");
-    expect(calls[0]!.args).toContain("login");
+    expect(calls[0]!.args.join(" ")).toContain("login");
     fakeChild.exitCode = 0;
     fakeChild.emit("close", 0);
     expect(r.status().code).toBe(0);
