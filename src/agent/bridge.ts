@@ -163,6 +163,14 @@ export class AcpBridge {
     }));
   }
 
+  async authenticate(methodId: string, timeoutMs = 180_000): Promise<void> {
+    if (!this.conn) throw new AgentError("crash", "에이전트가 시작되지 않음");
+    const req = this.conn.agent.request(acp.methods.agent.authenticate, { methodId });
+    req.catch(() => {});
+    const r = await within(req, timeoutMs);
+    if (r === TIMED_OUT) throw new AgentError("timeout", `로그인 대기 시간이 초과되었습니다 (${Math.round(timeoutMs / 1000)}초).`);
+  }
+
   async newSession(): Promise<string> {
     if (!this.conn || !this.workDir) throw new AgentError("crash", "에이전트가 시작되지 않음");
     const { sessionId } = await this.handshake("session/new", this.conn.agent.request(acp.methods.agent.session.new, {

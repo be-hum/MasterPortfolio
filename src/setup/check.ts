@@ -2,17 +2,19 @@ import { access, constants, readdir } from "node:fs/promises";
 import { exec, execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { foreignConfigMessage } from "../core/paths.js";
 import { loadConfig } from "../config/config.js";
 import { AcpBridge, resolveSpawn } from "../agent/bridge.js";
-import { agentForStage, withLocalExecutable } from "../agent/agents.js";
+import { DEFAULT_AGENTS, agentForStage, withLocalExecutable } from "../agent/agents.js";
+import { GeminiApiBridge, geminiModelForStage, loadGeminiApiKey } from "../agent/gemini.js";
 import { openBrowser } from "../ui/open.js";
 
 const run = promisify(execFile);
 const runShell = promisify(exec);
 
+export type SupportedAgent = "claude" | "codex" | "gemini";
 export type AgentProbe = { ok: true } | { ok: false; kind: string; label: string; fix: string };
 
 /**
@@ -20,6 +22,20 @@ export type AgentProbe = { ok: true } | { ok: false; kind: string; label: string
  * 로그인이 풀렸으면 kind="auth".
  */
 export async function probeAgent(config: Awaited<ReturnType<typeof loadConfig>>): Promise<AgentProbe> {
+  if (config.agent === "gemini") {
+    const key = loadGeminiApiKey();
+    if (!key) return { ok: false, kind: "auth", label: "Gemini API 키가 설정돼 있지 않습니다", fix: "Google AI Studio API 키를 입력하세요" };
+    const b = new GeminiApiBridge(geminiModelForStage("triage", { fast: config.models.geminiFast }), { apiKey: key });
+    try {
+      await b.start(); const s = await b.newSession();
+      const r = await b.prompt(s, "연결 확인입니다. 'OK' 한 단어로만 답하세요.", 30_000);
+      if (r.ok) return { ok: true };
+      return { ok: false, kind: r.kind, label: `Gemini 응답 오류 (${r.kind}): ${r.detail}`,
+        fix: r.kind === "auth" ? "유효한 Gemini API 키를 다시 입력하세요" : "네트워크 연결과 Gemini API 할당량을 확인하세요" };
+    } catch (e) {
+      return { ok: false, kind: "auth", label: e instanceof Error ? e.message : String(e), fix: "Gemini API 키를 확인하세요" };
+    } finally { await b.stop(); }
+  }
   ensureClaudeOnPath();
   let cfg = config.agents[config.agent] ? agentForStage(config, "triage") : null;
   if (!cfg) return { ok: false, kind: "config", label: `에이전트 설정 없음: ${config.agent}`, fix: "`mp init`을 다시 실행하세요" };
@@ -31,25 +47,32 @@ export async function probeAgent(config: Awaited<ReturnType<typeof loadConfig>>)
     await b.start(); const s = await b.newSession();
     const r = await b.prompt(s, "연결 확인입니다. 'OK' 한 단어로만 답하세요. 도구는 사용하지 마세요.", 120_000);
     if (r.ok) return { ok: true };
+    const cliName = config.agent === "codex" ? "codex" : "claude";
     return { ok: false, kind: r.kind, label: `에이전트 응답 오류 (${r.kind}): ${r.detail}`,
-      fix: r.kind === "auth" ? `${config.agent} CLI를 직접 실행해 로그인하세요` : "에이전트 CLI와 ACP 어댑터 설치를 확인하세요" };
+      fix: r.kind === "auth" ? `${cliName} 로그인을 다시 진행하세요` : "에이전트 CLI와 ACP 어댑터 설치를 확인하세요" };
   } catch (e) {
     const kind = e instanceof Error && "kind" in e ? String((e as { kind: unknown }).kind) : "crash";
     return { ok: false, kind, label: `에이전트 실행 실패: ${e instanceof Error ? e.message : String(e)}`,
-      fix: `${cfg.command} ${cfg.args.join(" ")} 명령이 동작하는지 확인하세요 (Claude Code 설치·로그인 필요)` };
+      fix: `${cfg.command} ${cfg.args.join(" ")} 명령이 동작하는지 확인하세요` };
   } finally { await b.stop(); }
 }
 
 /**
- * 오래 도는 백그라운드 서버는 시작할 때의 PATH를 그대로 가진다. 화면을 띄운 뒤 Claude Code를 설치하면
- * (Windows는 레지스트리 PATH에만 추가됨) 서버가 claude를 못 찾으므로, 흔한 설치 위치를 PATH에 더한다.
- * 이미 있으면 그대로. 이 프로세스와 이후 띄우는 작업에 함께 적용된다.
+ * 오래 도는 백그라운드 서버는 시작할 때의 PATH를 그대로 가진다. 화면을 띄운 뒤 Claude/Codex CLI를 설치하면
+ * (Windows는 레지스트리 PATH에만 추가됨) 서버가 못 찾으므로, 흔한 설치 위치와 현재 Node 실행 폴더를 PATH에 더한다.
  */
 export function ensureClaudeOnPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): void {
   const home = homedir();
+  const nodeDir = dirname(process.execPath);
   const dirs = platform === "win32"
-    ? [join(home, ".local", "bin"), env.APPDATA ? join(env.APPDATA, "npm") : null, env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "Programs", "claude") : null]
-    : [join(home, ".local", "bin"), join(home, ".claude", "local"), "/opt/homebrew/bin", "/usr/local/bin"];
+    ? [
+        nodeDir,
+        join(home, ".local", "bin"),
+        env.APPDATA ? join(env.APPDATA, "npm") : null,
+        env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "Programs", "claude") : null,
+        env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "AnthropicClaude") : null,
+      ]
+    : [nodeDir, join(home, ".local", "bin"), join(home, ".claude", "local"), join(home, ".npm-global", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
   const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
   const sepC = platform === "win32" ? ";" : ":";
   const cur = (env[key] ?? "").split(sepC).filter(Boolean);
@@ -59,34 +82,43 @@ export function ensureClaudeOnPath(env: NodeJS.ProcessEnv = process.env, platfor
   if (add.length) env[key] = [...cur, ...add].join(sepC);
 }
 
-/** Claude Code CLI가 설치돼 있으면 버전 문자열, 없으면 null(처음 화면 11.7) */
-export async function claudeVersion(): Promise<string | null> {
+/** Claude Code / Codex CLI / Gemini API 설정 여부를 확인한다 */
+export async function agentVersion(agent: SupportedAgent = "claude"): Promise<string | null> {
+  if (agent === "gemini") {
+    return loadGeminiApiKey() ? `Gemini API (${geminiModelForStage("triage")})` : null;
+  }
   ensureClaudeOnPath();
+  const bin = agent === "codex" ? "codex" : "claude";
   try {
-    // Windows의 npm 설치본은 claude.cmd라 셸을 거친다(고정 문자열 한 줄로 넘김)
     const { stdout } = process.platform === "win32"
-      ? await runShell("claude --version", { windowsHide: true, timeout: 15_000 })
-      : await run("claude", ["--version"], { windowsHide: true, timeout: 15_000 });
+      ? await runShell(`${bin} --version`, { windowsHide: true, timeout: 15_000 })
+      : await run(bin, ["--version"], { windowsHide: true, timeout: 15_000 });
     const v = String(stdout).trim().split(/\r?\n/)[0];
     return v || null;
   } catch { return null; }
 }
 
-export type ClaudeLoginStatus = { running: boolean; url: string | null; code: number | null; error: string | null };
+/** Claude Code CLI가 설치돼 있으면 버전 문자열, 없으면 null(처음 화면 11.7) */
+export const claudeVersion = (): Promise<string | null> => agentVersion("claude");
+
+export type ClaudeLoginStatus = { running: boolean; agent?: SupportedAgent; url: string | null; code: number | null; error: string | null };
 
 /**
- * `claude auth login`을 백그라운드로 띄워 브라우저 OAuth 로그인을 시작한다.
- * 출력에서 로그인 URL(https://...)이 잡히면 openBrowser로도 열어 WSL/Windows에서도 브라우저가 뜨게 한다.
+ * 에이전트(Claude / Codex) OAuth 브라우저 로그인을 백그라운드로 시작한다.
+ * - Claude: 공식 `claude` CLI가 있으면 `claude auth login --claudeai`, 없으면 어댑터 내장 CLI(`--cli auth login --claudeai`) 사용
+ * - Codex: 공식 `codex` CLI가 있으면 `codex login`, 없으면 `codex-acp`의 ACP `authenticate("chat-gpt")` 사용
  */
-export function createClaudeLoginRunner(deps: {
+export function createAgentLoginRunner(deps: {
   open?: (url: string) => boolean;
   spawnFn?: typeof spawn;
-  versionFn?: () => Promise<string | null>;
+  versionFn?: (agent: SupportedAgent) => Promise<string | null>;
+  codexAcpAuth?: (timeoutMs: number) => Promise<void>;
   timeoutMs?: number;
 } = {}) {
   let child: ChildProcess | null = null;
   let timer: NodeJS.Timeout | null = null;
-  let state: ClaudeLoginStatus = { running: false, url: null, code: null, error: null };
+  let acpBridge: AcpBridge | null = null;
+  let state: ClaudeLoginStatus = { running: false, agent: "claude", url: null, code: null, error: null };
 
   const stop = () => {
     if (timer) { clearTimeout(timer); timer = null; }
@@ -94,20 +126,51 @@ export function createClaudeLoginRunner(deps: {
       try { child.kill(); } catch { /* ignore */ }
     }
     child = null;
+    const b = acpBridge;
+    acpBridge = null;
+    if (b) void b.stop().catch(() => {});
   };
 
-  const start = async (): Promise<ClaudeLoginStatus & { started: boolean }> => {
-    if (state.running && child) return { ...state, started: false };
-    ensureClaudeOnPath();
-    const ver = await (deps.versionFn ?? claudeVersion)();
-    if (!ver) {
-      state = { running: false, url: null, code: 1, error: "Claude Code CLI가 설치되어 있지 않습니다." };
+  const start = async (agent: SupportedAgent = "claude"): Promise<ClaudeLoginStatus & { started: boolean }> => {
+    if (agent === "gemini") {
+      state = { running: false, agent, url: null, code: loadGeminiApiKey() ? 0 : 1, error: loadGeminiApiKey() ? null : "Gemini API 키를 먼저 저장하세요." };
       return { ...state, started: false };
     }
-    const plan = resolveSpawn("claude", ["auth", "login"]);
+    if (state.running && (child || acpBridge)) return { ...state, started: false };
+    ensureClaudeOnPath();
+    const timeoutMs = deps.timeoutMs ?? 180_000;
+    const ver = await (deps.versionFn ?? agentVersion)(agent);
+
+    // Codex가 전역 설치되어 있지 않으면 codex-acp 내장 @openai/codex의 ACP authenticate("chat-gpt") 사용
+    if (agent === "codex" && !ver) {
+      state = { running: true, agent, url: null, code: null, error: null };
+      const runAuth = deps.codexAcpAuth ?? (async (ms: number) => {
+        const b = new AcpBridge(DEFAULT_AGENTS.codex);
+        acpBridge = b;
+        try {
+          await b.start();
+          await b.authenticate("chat-gpt", ms);
+        } finally {
+          if (acpBridge === b) acpBridge = null;
+          await b.stop();
+        }
+      });
+      void runAuth(timeoutMs).then(
+        () => { state = { ...state, running: false, code: 0, error: null }; },
+        (e) => { state = { ...state, running: false, code: 1, error: e instanceof Error ? e.message : String(e) }; },
+      );
+      return { ...state, started: true };
+    }
+
+    const plan = agent === "claude"
+      ? (ver
+          ? resolveSpawn("claude", ["auth", "login", "--claudeai"])
+          : resolveSpawn(DEFAULT_AGENTS.claude.command, [...DEFAULT_AGENTS.claude.args, "--cli", "auth", "login", "--claudeai"]))
+      : resolveSpawn("codex", ["login"]);
+
     const spawnFn = deps.spawnFn ?? spawn;
     const open = deps.open ?? openBrowser;
-    state = { running: true, url: null, code: null, error: null };
+    state = { running: true, agent, url: null, code: null, error: null };
     const p = spawnFn(plan.file, plan.args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -144,7 +207,7 @@ export function createClaudeLoginRunner(deps: {
         state.running = false;
         state.code = 1;
       }
-    }, deps.timeoutMs ?? 180_000);
+    }, timeoutMs);
     timer.unref?.();
     return { ...state, started: true };
   };
@@ -153,6 +216,26 @@ export function createClaudeLoginRunner(deps: {
     start,
     status: (): ClaudeLoginStatus => ({ ...state }),
     stop,
+  };
+}
+
+/** 기존 이름 호환 래퍼 */
+export function createClaudeLoginRunner(deps: {
+  open?: (url: string) => boolean;
+  spawnFn?: typeof spawn;
+  versionFn?: () => Promise<string | null>;
+  timeoutMs?: number;
+} = {}) {
+  const r = createAgentLoginRunner({
+    open: deps.open,
+    spawnFn: deps.spawnFn,
+    versionFn: deps.versionFn ? () => deps.versionFn!() : undefined,
+    timeoutMs: deps.timeoutMs,
+  });
+  return {
+    start: () => r.start("claude"),
+    status: r.status,
+    stop: r.stop,
   };
 }
 

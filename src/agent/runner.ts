@@ -2,6 +2,7 @@ import type { BudgetHooks, Stop } from "../analyzer/analyze.js";
 import type { Config } from "../core/schema.js";
 import { AcpBridge, AgentError } from "./bridge.js";
 import { agentForStage, modelForStage, withLocalExecutable, type Stage } from "./agents.js";
+import { GeminiApiBridge, geminiModelForStage } from "./gemini.js";
 import { UsageMeter, formatResetsAt, pct } from "./budget.js";
 import { progress } from "../core/progress.js";
 
@@ -37,7 +38,10 @@ export function createStageRunner(config: Config, o: {
   const proPct = (raw: number) => scale > 1 ? `${pct(raw * scale)}(Pro 기준, 실측 ${pct(raw)})` : pct(raw);
   const { log } = o;
   const modelLabel = (stage: Stage) =>
-    config.agent === "claude" ? modelForStage(config.models, stage) : config.agent === "codex" && config.models.codex ? config.models.codex : "(에이전트 기본값)";
+    config.agent === "claude" ? modelForStage(config.models, stage)
+      : config.agent === "codex" && config.models.codex ? config.models.codex
+      : config.agent === "gemini" ? geminiModelForStage(stage, { fast: config.models.geminiFast, judge: config.models.geminiJudge })
+      : "(에이전트 기본값)";
   const budgetStop = (): Stop => ({ kind: "budget", detail: BUDGET_EXCEEDED });
 
   return {
@@ -77,18 +81,24 @@ export function createStageRunner(config: Config, o: {
       if (meter.exceeded()) return { stopped: budgetStop() };
       progress.begin(stage);
       const t0 = Date.now();
-      let cfg = agentForStage(config, stage);
-      if (cfg.command === "npx" && !cfg.env?.CLAUDE_CODE_EXECUTABLE && !cfg.env?.CODEX_PATH) {
-        cfg = await withLocalExecutable(config.agent, cfg);
+      let bridge: AcpBridge | GeminiApiBridge;
+      if (config.agent === "gemini") {
+        const model = geminiModelForStage(stage, { fast: config.models.geminiFast, judge: config.models.geminiJudge });
+        bridge = new GeminiApiBridge(model, { log });
+      } else {
+        let cfg = agentForStage(config, stage);
+        if (cfg.command === "npx" && !cfg.env?.CLAUDE_CODE_EXECUTABLE && !cfg.env?.CODEX_PATH) {
+          cfg = await withLocalExecutable(config.agent, cfg);
+        }
+        bridge = new AcpBridge(cfg, { log });
       }
-      const bridge = new AcpBridge(cfg, { log });
       try {
         try { await bridge.start(); }
         catch (e) {
           const kind = e instanceof AgentError && (e.kind === "rate_limit" || e.kind === "auth") ? e.kind : "crash";
           return { stopped: { kind, detail: e instanceof Error ? e.message : String(e) } };
         }
-        return await work(bridge);
+        return await work(bridge as AcpBridge);
       } finally {
         log(`[permissions denied] ${stage} ${bridge.deniedPermissions}`);
         await bridge.stop();

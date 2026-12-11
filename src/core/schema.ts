@@ -142,6 +142,8 @@ export const Models = z.object({
   /** 0단계 선별(9.7 E). 기존 config.json에 없으면 haiku */
   triage: z.string().min(1).default("haiku"),
   extract: z.string().min(1), judge: z.string().min(1), codex: z.string().min(1).optional(),
+  geminiFast: z.string().min(1).optional(),
+  geminiJudge: z.string().min(1).optional(),
 });
 export type Models = z.infer<typeof Models>;
 export const DEFAULT_FIVE_HOUR_SHARE = 0.3;

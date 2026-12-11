@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { checkEnvironment, createClaudeLoginRunner } from "../../src/setup/check.js";
+import { checkEnvironment, createAgentLoginRunner, createClaudeLoginRunner } from "../../src/setup/check.js";
 import { saveConfig, defaultConfig } from "../../src/config/config.js";
 import { mkTmp } from "../helpers/tmp.js";
 
@@ -26,12 +26,33 @@ describe("checkEnvironment", () => {
 });
 
 describe("createClaudeLoginRunner", () => {
-  it("reports missing CLI when claude is not installed", async () => {
-    const r = createClaudeLoginRunner({ versionFn: async () => null });
+  it("falls back to bundled claude-agent-acp --cli auth login when global claude is not installed", async () => {
+    const calls: Array<{ file: string; args: readonly string[] }> = [];
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      exitCode: null as number | null,
+      signalCode: null,
+      kill: () => true,
+    });
+    const r = createClaudeLoginRunner({
+      versionFn: async () => null,
+      spawnFn: ((file: string, args: readonly string[]) => {
+        calls.push({ file, args });
+        return fakeChild;
+      }) as never,
+    });
     const res = await r.start();
-    expect(res.started).toBe(false);
-    expect(res.running).toBe(false);
-    expect(res.error).toContain("설치");
+    expect(res.started).toBe(true);
+    expect(res.running).toBe(true);
+    expect(res.agent).toBe("claude");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.args).toContain("--cli");
+    expect(calls[0]!.args).toContain("auth");
+    expect(calls[0]!.args).toContain("login");
+    expect(calls[0]!.args).toContain("--claudeai");
+    fakeChild.exitCode = 0;
+    fakeChild.emit("close", 0);
   });
 
   it("captures OAuth URL, opens browser once, and finishes on exit 0", async () => {
@@ -58,6 +79,31 @@ describe("createClaudeLoginRunner", () => {
 
     fakeChild.exitCode = 0;
     fakeChild.emit("close", 0);
-    expect(r.status()).toEqual({ running: false, url: "https://claude.ai/oauth/authorize?code=123", code: 0, error: null });
+    expect(r.status()).toEqual({ running: false, agent: "claude", url: "https://claude.ai/oauth/authorize?code=123", code: 0, error: null });
+  });
+
+  it("supports codex CLI login when installed", async () => {
+    const calls: Array<{ file: string; args: readonly string[] }> = [];
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      exitCode: null as number | null,
+      signalCode: null,
+      kill: () => true,
+    });
+    const r = createAgentLoginRunner({
+      versionFn: async (ag) => (ag === "codex" ? "codex-cli 0.50.0" : null),
+      spawnFn: ((file: string, args: readonly string[]) => {
+        calls.push({ file, args });
+        return fakeChild;
+      }) as never,
+    });
+    const started = await r.start("codex");
+    expect(started.started).toBe(true);
+    expect(started.agent).toBe("codex");
+    expect(calls[0]!.args).toContain("login");
+    fakeChild.exitCode = 0;
+    fakeChild.emit("close", 0);
+    expect(r.status().code).toBe(0);
   });
 });

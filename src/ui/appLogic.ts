@@ -184,7 +184,7 @@ function wizardErrors(step, w) {
 }
 /** 처음 설정 저장 본문 */
 function setupPayload(w) {
-  return {
+  var out = {
     university: String(w.university || "").trim(),
     keywords: w.keywords.filter(function (k) { return k.checked; }).map(function (k) { return k.text; }),
     folders: w.folders.filter(function (f) { return f.checked; }).map(function (f) { return f.path; }),
@@ -193,6 +193,8 @@ function setupPayload(w) {
     // 체크를 끈 클라우드·드라이브·WSL 제안은 메인 화면에서 다시 묻지 않는다
     dismissed: w.folders.filter(function (f) { return HINT_KINDS.indexOf(f.kind) >= 0 && !f.checked; }).map(function (f) { return f.path; })
   };
+  if (w.agent && w.agent !== "claude") out.agent = w.agent;
+  return out;
 }
 /**
  * 포트폴리오 완성도(11.7): 채택한 경험마다 기간·수행 방식·STAR 요약·경험 키워드 4항목을 채운 비율의 평균(0~100 정수).
@@ -230,6 +232,8 @@ function settingsDiff(cur, base) {
   if (cur.fiveHourShare !== base.fiveHourShare) out.fiveHourShare = cur.fiveHourShare;
   var k = splitList(cur.keywords), k0 = splitList(base.keywords);
   if (JSON.stringify(k) !== JSON.stringify(k0)) out.keywords = k;
+  if (cur.agent !== base.agent) out.agent = cur.agent;
+  if ((cur.codexModel || "") !== (base.codexModel || "")) out.codexModel = cur.codexModel || "";
   return out;
 }
 /** 폴더 범위 판단 표 검색: 경로·포함/제외·판단 주체에서 찾고 경로순 */

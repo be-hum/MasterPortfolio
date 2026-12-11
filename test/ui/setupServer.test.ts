@@ -290,4 +290,33 @@ describe("settings API (11.6)", () => {
     expect(Object.keys((await loadConfig(out)).scope.decisions)).toEqual([join(scan, "c")]);
     expect((await call("POST", "/api/settings/scope-reset", {})).status).toBe(400);
   });
+
+  it("supports switching agent (claude/codex/gemini), codexModel, and /api/gemini-key", async () => {
+    const { out, call } = await normal();
+    const keyFile = join(await tmp(), "gemini-key");
+    const prevKeyFile = process.env.MP_GEMINI_KEY_FILE;
+    process.env.MP_GEMINI_KEY_FILE = keyFile;
+    try {
+      const kRes = await call("POST", "/api/gemini-key", { apiKey: "AIza-test-999" });
+      expect(kRes.status).toBe(200);
+      expect(kRes.json).toEqual({ ok: true, hasKey: true });
+
+      const p1 = await call("POST", "/api/settings", { agent: "codex", codexModel: "gpt-5.3-codex" });
+      expect(p1.status).toBe(200);
+      let cfg = await loadConfig(out);
+      expect(cfg.agent).toBe("codex");
+      expect(cfg.models.codex).toBe("gpt-5.3-codex");
+
+      const g1 = await call("GET", "/api/settings");
+      expect(g1.json).toMatchObject({ agent: "codex", codexModel: "gpt-5.3-codex", hasGeminiKey: true });
+
+      const p2 = await call("POST", "/api/settings", { agent: "gemini" });
+      expect(p2.status).toBe(200);
+      cfg = await loadConfig(out);
+      expect(cfg.agent).toBe("gemini");
+    } finally {
+      if (prevKeyFile === undefined) delete process.env.MP_GEMINI_KEY_FILE;
+      else process.env.MP_GEMINI_KEY_FILE = prevKeyFile;
+    }
+  });
 });

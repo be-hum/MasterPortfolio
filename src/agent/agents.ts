@@ -41,12 +41,17 @@ export const DEFAULT_AGENTS: Record<string, AgentConfig> = {
     args: ["-y", "@agentclientprotocol/codex-acp@2.10.0"],
     env: { INITIAL_AGENT_MODE: "read-only", CODEX_CONFIG: JSON.stringify(CODEX_LOCKDOWN) },
   },
+  gemini: {
+    command: "gemini-api",
+    args: [],
+  },
   // v1 제외 (M0: 작업공간 밖 read_file이 권한 요청 없이 실행됨). M3에서 재평가. init 목록에는 나오지 않는다.
   antigravity: { command: "agy", args: ["acp"] },
 };
 
-/** init에서 선택 가능한 에이전트 */
+/** init에서 선택 가능한 ACP 에이전트 (Gemini API는 별도 API 키 모드로 지원) */
 export const V1_AGENTS = ["claude", "codex"] as const;
+export const UI_AGENTS = ["claude", "codex", "gemini"] as const;
 
 /** 어댑터가 번들 CLI 대신 사용자가 설치한 공식 CLI를 쓰도록 하는 env 이름 */
 const LOCAL_EXECUTABLE_ENV: Record<string, { bin: string; env: string }> = {

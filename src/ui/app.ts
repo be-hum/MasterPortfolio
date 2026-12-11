@@ -414,7 +414,7 @@ var S = {
   sel: null, open: null, order: [], activeG: null, checked: {}, skipped: {}, drafts: {},
   editing: false, form: null, form0: null, fileView: null, showLog: false, polling: false, menu: false,
   cloud: null, cloudBusy: false, chatMsgs: [], chatMode: "fast", chatSync: true, chatBusy: false, chatJd: "", chatQ: "",
-  claudeLogin: null,
+  claudeLogin: null, agentName: "claude",
   route: LIVE ? null : "exp"
 };
 
@@ -478,6 +478,7 @@ function load() {
     else if (r.json.setup) { enterSetup(); return; }
     else {
       S.error = null; S.exps = r.json.experiences || []; S.output = r.json.output || ""; S.job = r.json.job || null; S.lastScan = r.json.lastScan || null; S.scopeQuestions = r.json.scopeQuestions || 0;
+      if (r.json.agent) S.agentName = r.json.agent;
       if (busy()) ensurePoll();
       if (!S.hintsAsked) { S.hintsAsked = true; fetchHints(); fetchAgent(false); fetchCloudStatus(); }
     }
@@ -1025,7 +1026,8 @@ function fetchHints() {
     }
   }, function () { /* 제안은 없어도 된다 */ });
 }
-/** Claude 연결·로그인 확인(화면을 열 때 한 번, 로그인 문제로 작업이 실패하면 다시) */
+function mainAgentLabel() { return S.agentName === "codex" ? "Codex" : S.agentName === "gemini" ? "Gemini API" : "Claude Code"; }
+/** 에이전트 연결·로그인 확인(화면을 열 때 한 번, 로그인 문제로 작업이 실패하면 다시) */
 function fetchAgent(refresh) {
   S.agentChecking = true; S.agentClosed = false; renderHints();
   api("GET", "/api/agent-status" + (refresh ? "?refresh=1" : "")).then(function (r) {
@@ -1033,14 +1035,15 @@ function fetchAgent(refresh) {
     if (r.ok && r.json.agent) S.agent = r.json.agent;
     if (S.agent && S.agent.ok) S.claudeLogin = null;
     renderHints();
-    if (refresh && S.agent && S.agent.ok) toast("Claude Code 연결 확인됨");
+    if (refresh && S.agent && S.agent.ok) toast(mainAgentLabel() + " 연결 확인됨");
   }, function () { S.agentChecking = false; renderHints(); });
 }
 function startClaudeLoginHint() {
+  if (S.agentName === "gemini") { openSettings(); return; }
   if (S.claudeLogin && S.claudeLogin.running) return;
   S.claudeLogin = { running: true, url: null, error: null };
   renderHints();
-  api("POST", "/api/claude-login", {}).then(function (r) {
+  api("POST", "/api/claude-login", { agent: S.agentName || "claude" }).then(function (r) {
     if (!r.ok) { S.claudeLogin = { running: false, url: null, error: errMsg(r) }; renderHints(); return; }
     S.claudeLogin = r.json;
     renderHints();
@@ -1056,7 +1059,7 @@ function pollClaudeLoginHint() {
       S.claudeLogin = r.json;
       renderHints();
       if (r.json && r.json.running) pollClaudeLoginHint();
-      else if (r.json && r.json.code === 0) { toast("Claude 로그인 완료 — 연결 확인 중"); fetchAgent(true); }
+      else if (r.json && r.json.code === 0) { toast(mainAgentLabel() + " 로그인 완료 — 연결 확인 중"); fetchAgent(true); }
     }, function () { S.claudeLogin = null; renderHints(); });
   }, 1500);
 }
@@ -1100,17 +1103,19 @@ function fillHints(H) {
   clear(H);
   var ag = S.agent && !S.agent.ok && !S.agentClosed ? S.agent : null;
   if (ag) {
-    var auth = ag.kind === "auth", lg = S.claudeLogin;
+    var auth = ag.kind === "auth", lg = S.claudeLogin, aname = mainAgentLabel(), isGem = S.agentName === "gemini";
     H.appendChild(el("p", {}, [
-      el("strong", { text: auth ? "Claude Code 로그인이 필요합니다." : "Claude Code에 연결하지 못했습니다." }),
-      " " + (auth ? (lg && lg.running ? "브라우저에서 로그인 창이 열렸습니다. 로그인을 마치면 자동으로 다시 확인합니다."
+      el("strong", { text: auth ? (isGem ? "Gemini API 키가 필요합니다." : aname + " 로그인이 필요합니다.") : aname + "에 연결하지 못했습니다." }),
+      " " + (auth ? (isGem ? "⚙ 설정의 AI 에이전트에서 Gemini API 키를 저장하세요. 입력 전에는 스캔·묶기·반영이 멈춥니다."
+        : lg && lg.running ? "브라우저에서 로그인 창이 열렸습니다. 로그인을 마치면 자동으로 다시 확인합니다."
         : lg && lg.error ? lg.error
-        : "[브라우저로 로그인]을 눌러 Claude 계정으로 로그인하세요. 로그인 전에는 스캔·묶기·반영이 멈춥니다.")
+        : "[브라우저로 로그인]을 눌러 " + aname + " 계정으로 로그인하세요. 로그인 전에는 스캔·묶기·반영이 멈춥니다.")
         : (ag.fix || "") + " — " + ag.label)
     ]));
     H.appendChild(el("div", { class: "hb-btns" }, [
-      auth ? el("button", { type: "button", class: "btn sm primary", "data-k": "agent:login", disabled: !!(lg && lg.running) || S.agentChecking, onclick: startClaudeLoginHint, text: lg && lg.running ? "로그인 대기 중…" : "브라우저로 로그인" }) : null,
-      auth && lg && lg.url ? el("a", { href: lg.url, target: "_blank", rel: "noopener noreferrer", class: "btn sm", text: "직접 열기" }) : null,
+      auth && isGem ? el("button", { type: "button", class: "btn sm primary", "data-k": "agent:openset", onclick: openSettings, text: "⚙ 설정에서 키 입력" }) : null,
+      auth && !isGem ? el("button", { type: "button", class: "btn sm primary", "data-k": "agent:login", disabled: !!(lg && lg.running) || S.agentChecking, onclick: startClaudeLoginHint, text: lg && lg.running ? "로그인 대기 중…" : "브라우저로 로그인" }) : null,
+      auth && !isGem && lg && lg.url ? el("a", { href: lg.url, target: "_blank", rel: "noopener noreferrer", class: "btn sm", text: "직접 열기" }) : null,
       el("button", { type: "button", class: auth ? "btn sm" : "btn sm primary", "data-k": "agent:recheck", disabled: S.agentChecking, onclick: function () { fetchAgent(true); }, text: S.agentChecking ? "확인 중…" : "다시 확인" }),
       el("button", { type: "button", class: "btn sm ghost", "data-k": "agent:close", onclick: function () { S.agentClosed = true; renderHints(); }, text: "닫기" })
     ]));
@@ -1400,14 +1405,15 @@ function helpView() {
       ].map(function (r) { return el("tr", {}, [el("td", { text: r[0] }), el("td", { text: r[1] })]); }))
     ])]),
     card("자주 묻는 질문", [
-      faq("사용량은 얼마나 드나요?", "분석은 내 Claude Code 구독으로 합니다. 한 번 실행할 때 5시간 사용량 창의 정한 비율(기본 Pro 기준 30%, ⚙ 설정에서 변경)에 닿으면 멈추고, 다음 실행에서 남은 것부터 이어 합니다."),
-      faq("내 파일이 밖으로 나가나요?", "원본과 결과는 내 PC에만 남습니다. 분석할 때 주민번호·전화번호·계좌·카드·여권번호를 가린 본문 일부, 폴더 경로와 파일 이름 예시, 내 답변만 내 Claude로 보냅니다. 신분·금융 서류와 비밀번호·키 파일은 보내지 않습니다."),
+      faq("어떤 AI를 쓸 수 있나요?", "처음 설정이나 ⚙ 설정 → AI 에이전트에서 Claude Code(구독), Codex(ChatGPT 구독), Gemini API 키(Google AI Studio) 중 원하는 방식을 고를 수 있습니다."),
+      faq("사용량은 얼마나 드나요?", "Claude Code·Codex 구독 또는 본인의 Gemini API 키를 씁니다. 한 번 실행할 때 정한 사용량 예산 비율(기본 1배 기준 30%, ⚙ 설정에서 변경)에 닿으면 멈추고 다음 실행에서 남은 것부터 이어 합니다."),
+      faq("내 파일이 밖으로 나가나요?", "원본과 결과는 내 PC에만 남습니다. 분석할 때 주민번호·전화번호·계좌·카드·여권번호를 가린 본문 일부, 폴더 경로와 파일 이름 예시, 내 답변만 선택한 AI로 보냅니다. 신분·금융 서류와 비밀번호·키 파일은 보내지 않습니다."),
       faq("파일을 고쳤는데 다시 분석되나요?", "아직은 원본이 바뀐 파일을 알려 주기만 합니다(스캔 결과 요약과 보고서). 다시 분석은 다음 버전에서 지원합니다."),
       faq("다른 PC에서도 쓸 수 있나요?", "결과 폴더를 옮기면 그대로 이어 쓸 수 있습니다. 다만 스캔 폴더 경로는 그 PC에 맞게 ⚙ 설정에서 다시 고르세요."),
       faq("어떤 폴더를 스캔하나요?", "⚙ 설정의 스캔 폴더입니다. 강의자료·설치 폴더·라이브러리 같은 폴더는 이름과 파일 예시를 보고 자동으로 거르고, 애매한 폴더는 '확인이 필요한 폴더'로 물어봅니다.")
     ]),
     card("문제 해결", [
-      faq("'Claude Code 로그인이 필요합니다'가 나와요", "명령 프롬프트(또는 터미널)를 열고 claude 를 실행해 로그인한 뒤, 화면의 [다시 확인]을 누르세요."),
+      faq("'로그인이 필요합니다'가 나와요", "상단 안내 바나 ⚙ 설정의 [브라우저로 로그인] 버튼을 누르면 별도 CLI 설치 없이도 브라우저에서 로그인할 수 있습니다. Gemini API를 쓰려면 ⚙ 설정 → AI 에이전트에서 API 키를 저장하세요."),
       faq("macOS에서 폴더를 못 읽어요", "시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더(또는 전체 디스크 접근 권한)에서 터미널을 허용하세요."),
       faq("즐겨찾기로 열었더니 '바로가기로 열어 주세요'가 나와요", "처음 한 번은 MasterPortfolio 바로가기(실행 파일)로 열어야 이 브라우저가 연결됩니다. 다른 브라우저도 마찬가지입니다."),
       faq("주소가 4317이 아니에요", "다른 프로그램이 4317 포트를 쓰고 있으면 4318~4327 중 빈 번호를 씁니다. 바로가기로 열면 항상 맞는 주소로 열립니다."),

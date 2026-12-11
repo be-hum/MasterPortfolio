@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { createSetupConfig, normalizeFolderInput, SetupError } from "../setup/config.js";
 import { defaultOutputDir, suggestFolders } from "../setup/folders.js";
 import { expandUniversity } from "../discovery/universities.js";
-import { V1_AGENTS } from "../agent/agents.js";
+import { UI_AGENTS } from "../agent/agents.js";
 import { isUnderAny } from "../discovery/walk.js";
 import { runDoctor } from "./doctor.js";
 import { runScopeCommand, type ScopeCommandOptions } from "./scope.js";
@@ -50,8 +50,8 @@ export async function runInit(opts: InitOptions): Promise<number> {
   const output = normalizeFolderInput(opts.output ?? process.env.MP_OUTPUT_DIR ?? "") ?? await defaultOutputDir();
   if (opts.nonInteractive) {
     const agentName = opts.agent ?? "claude";
-    const allowed = (V1_AGENTS as readonly string[]).includes(agentName) || process.env.MP_ALLOW_TEST_AGENTS === "1";
-    if (!allowed) { console.error(`지원하지 않는 에이전트: ${agentName} (가능: ${V1_AGENTS.join(", ")})`); return 2; }
+    const allowed = (UI_AGENTS as readonly string[]).includes(agentName) || process.env.MP_ALLOW_TEST_AGENTS === "1";
+    if (!allowed) { console.error(`지원하지 않는 에이전트: ${agentName} (가능: ${UI_AGENTS.join(", ")})`); return 2; }
     const keywords = opts.university ? expandUniversity(opts.university) : [];
     const scanFolders = normalizeFolders(opts.folders ?? []);
     warnOutputInsideScan(output, scanFolders);
@@ -75,7 +75,7 @@ export async function runInit(opts: InitOptions): Promise<number> {
   const folders = choices.length ? await checkbox({ message: "스캔할 폴더를 고르세요", choices }) : [];
   const extraFolder = await input({ message: "직접 추가할 폴더 경로 (쉼표 구분, 없으면 Enter):" });
   folders.push(...normalizeFolders(extraFolder.split(",")));
-  const agent = await select({ message: "사용할 에이전트", choices: V1_AGENTS.map((k) => ({ name: k, value: k as string })) });
+  const agent = await select({ message: "사용할 에이전트", choices: UI_AGENTS.map((k) => ({ name: k === "gemini" ? "gemini (API 키)" : k, value: k as string })) });
   // 사용량 예산(9.8)은 Pro 기준이라, 더 큰 요금제면 배수로 환산한다
   const planScale = agent === "claude"
     ? await select({ message: "Claude 구독 요금제 (사용량 예산 계산용)", choices: [

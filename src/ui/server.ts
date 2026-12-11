@@ -14,7 +14,9 @@ import { buildUiState, loadFileTitles } from "./model.js";
 import { suggestFolders, defaultOutputDir } from "../setup/folders.js";
 import { createSetupConfig, normalizeFolderInput, validateSetup, SetupError } from "../setup/config.js";
 import { pathKey } from "../core/paths.js";
-import { checkEnvironment, claudeVersion, createClaudeLoginRunner, ensureClaudeOnPath, probeAgent, type AgentProbe, type ClaudeLoginStatus } from "../setup/check.js";
+import { checkEnvironment, agentVersion, createAgentLoginRunner, ensureClaudeOnPath, probeAgent, type AgentProbe, type ClaudeLoginStatus, type SupportedAgent } from "../setup/check.js";
+import { DEFAULT_AGENTS, UI_AGENTS, withLocalExecutable } from "../agent/agents.js";
+import { loadGeminiApiKey, saveGeminiApiKey } from "../agent/gemini.js";
 import { pickFolder, PickUnavailable } from "../setup/pickFolder.js";
 import { expandUniversity } from "../discovery/universities.js";
 import { findDecisionKey, resetScopeDecisions, setScopeDecision } from "../discovery/scopeDecisions.js";
@@ -53,8 +55,8 @@ export type SetupDeps = {
   /** 선택 클라우드/JD 챗봇 확장 모듈 테스트 주입 */
   addonFile?: string;
   addonFetch?: FetchLike;
-  /** Claude OAuth 브라우저 로그인 테스트 주입 */
-  claudeLogin?: () => Promise<ClaudeLoginStatus & { started: boolean }>;
+  /** Claude/Codex/Gemini OAuth 로그인 테스트 주입 */
+  claudeLogin?: (agent?: SupportedAgent) => Promise<ClaudeLoginStatus & { started: boolean }>;
   claudeLoginStatus?: () => ClaudeLoginStatus;
 };
 export type FolderHint = { path: string; label: string; kind?: string };
@@ -196,7 +198,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
   let out: string | null = o.out;
   const sd = o.setupDeps ?? {};
   let picking = false;
-  const claudeLogin = createClaudeLoginRunner();
+  const agentLogin = createAgentLoginRunner();
   const needSetup = () => new HttpError(409, "처음 설정이 필요합니다.");
   const cur = (): string => { if (out === null) throw needSetup(); return out; };
   let port = 0;
@@ -322,7 +324,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     }, o.masterDelayMs ?? 400);
   };
 
-  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/claude-login", "/api/heartbeat"]);
+  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/claude-login", "/api/gemini-key", "/api/heartbeat"]);
   const busyErr = () => new HttpError(409, "작업 실행 중에는 수정할 수 없습니다. 끝난 뒤 다시 시도하세요.");
 
   async function settingsPost(b: Record<string, unknown>, dir: string) {
@@ -357,6 +359,19 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       if (!Array.isArray(b.keywords) || !b.keywords.every((x) => typeof x === "string")) throw new HttpError(400, "keywords는 문자열 목록이어야 합니다.");
       c.university.keywords = [...new Set((b.keywords as string[]).map((x) => x.trim()).filter(Boolean))];
     }
+    if (b.agent !== undefined) {
+      if (typeof b.agent !== "string" || !(UI_AGENTS as readonly string[]).includes(b.agent)) throw new HttpError(400, "agent는 claude, codex, gemini 중 하나여야 합니다.");
+      c.agent = b.agent;
+      if (!c.agents[c.agent] && DEFAULT_AGENTS[c.agent]) c.agents[c.agent] = structuredClone(DEFAULT_AGENTS[c.agent]);
+      if (c.agents[c.agent]) c.agents[c.agent] = await withLocalExecutable(c.agent, c.agents[c.agent]);
+      probeCache = null;
+    }
+    if (b.codexModel !== undefined) {
+      if (typeof b.codexModel !== "string") throw new HttpError(400, "codexModel은 문자열이어야 합니다.");
+      const m = b.codexModel.trim();
+      if (m) c.models.codex = m; else delete c.models.codex;
+      probeCache = null;
+    }
     await saveConfig(dir, c);
   }
 
@@ -370,8 +385,11 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     if (path === "/api/state" && method === "GET") {
       const dir = cur();
       const { state, exps } = await fresh();
-      const scopeQuestions = await loadConfig(dir).then((c) => Object.keys(c.scope.questions).length, () => 0);
-      return send(res, 200, { ok: true, experiences: buildUiState(exps, await loadFileTitles(dir, exps)), job: jobState(), output: dir, lastScan: state.last_scan, scopeQuestions });
+      const [scopeQuestions, activeAgent] = await loadConfig(dir).then(
+        (c) => [Object.keys(c.scope.questions).length, c.agent] as const,
+        () => [0, "claude"] as const,
+      );
+      return send(res, 200, { ok: true, experiences: buildUiState(exps, await loadFileTitles(dir, exps)), job: jobState(), output: dir, lastScan: state.last_scan, scopeQuestions, agent: activeAgent });
     }
     if (path === "/api/job" && method === "GET") return send(res, 200, { ok: true, job: jobState() });
     if (path === "/api/setup/suggest" && method === "GET") {
@@ -384,17 +402,33 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       const c = await loadConfig(cur());
       return send(res, 200, { ok: true, folders: newHints(await hints(c.university.keywords), c) });
     }
-    // 처음 화면의 Claude Code 준비 단계(11.7): 설치(버전)와 연결·로그인(짧은 요청)을 함께 본다. 설치가 안 됐으면 연결 확인은 건너뜀
+    // 처음 화면의 AI 에이전트 준비 단계: 설치(버전)와 연결·로그인을 함께 본다. probe=1이면 내장 어댑터로도 연결을 확인한다.
     if (path === "/api/claude-status" && method === "GET") {
-      const version = await (sd.claudeVersion ?? claudeVersion)();
-      if (!version) return send(res, 200, { ok: true, installed: null, agent: { ok: false, kind: "missing", label: "Claude Code가 설치돼 있지 않습니다", fix: "" } });
-      const c = out ? await loadConfig(out) : defaultConfig({ university: { input: "", keywords: [] }, scanFolders: [], agent: "claude" });
+      const sp = new URL(req.url ?? "/", "http://localhost").searchParams;
+      const reqAgent = sp.get("agent");
+      const forceProbe = sp.get("probe") === "1";
+      const curCfg = out ? await loadConfig(out).catch(() => null) : null;
+      const agentName: SupportedAgent = (reqAgent === "codex" || reqAgent === "gemini" || reqAgent === "claude")
+        ? reqAgent
+        : (curCfg?.agent === "codex" || curCfg?.agent === "gemini") ? curCfg.agent : "claude";
+      const version = agentName === "claude" && sd.claudeVersion ? await sd.claudeVersion() : await agentVersion(agentName);
+      if (!version && !forceProbe) {
+        const missingLabel = agentName === "codex"
+          ? "Codex CLI가 설치돼 있지 않습니다"
+          : agentName === "gemini"
+            ? "Gemini API 키가 설정돼 있지 않습니다"
+            : "Claude Code가 설치돼 있지 않습니다";
+        return send(res, 200, { ok: true, agentName, installed: null, agent: { ok: false, kind: agentName === "gemini" ? "auth" : "missing", label: missingLabel, fix: "" } });
+      }
+      const c = curCfg && curCfg.agent === agentName
+        ? curCfg
+        : defaultConfig({ university: { input: "", keywords: [] }, scanFolders: [], agent: agentName });
       const agent = await (sd.probe ?? probeAgent)(c).catch((e) => ({ ok: false as const, kind: "crash", label: e instanceof Error ? e.message : String(e), fix: "" }));
       if (agent.ok) probeCache = Promise.resolve(agent);
-      return send(res, 200, { ok: true, installed: version, agent });
+      return send(res, 200, { ok: true, agentName, installed: version, agent });
     }
     if (path === "/api/claude-login" && method === "GET") {
-      return send(res, 200, { ok: true, ...(sd.claudeLoginStatus ? sd.claudeLoginStatus() : claudeLogin.status()) });
+      return send(res, 200, { ok: true, ...(sd.claudeLoginStatus ? sd.claudeLoginStatus() : agentLogin.status()) });
     }
     if (path === "/api/agent-status" && method === "GET") {
       const dir = cur();
@@ -413,6 +447,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       const dir = cur();
       const c = await loadConfig(dir);
       return send(res, 200, { ok: true, output: dir, university: c.university.input, keywords: c.university.keywords, scanFolders: c.scanFolders,
+        agent: c.agent, codexModel: c.models.codex ?? "", hasGeminiKey: Boolean(loadGeminiApiKey()),
         planScale: c.budget.planScale, fiveHourShare: c.budget.fiveHourShare,
         scope: Object.entries(c.scope.decisions).map(([p, d]) => ({ path: p, decision: d.decision, by: d.by, at: d.at })),
         questions: Object.entries(c.scope.questions).map(([p, q]) => ({ path: p, ...q })) });
@@ -420,8 +455,18 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     if (method !== "POST") throw new HttpError(404, "없는 경로입니다.");
     const b = obj(await readBody(req));
     if (path === "/api/claude-login") {
-      const r = await (sd.claudeLogin ? sd.claudeLogin() : claudeLogin.start());
+      const curAgent = out ? await loadConfig(out).then((c) => c.agent, () => "claude") : "claude";
+      const target: SupportedAgent = (b.agent === "codex" || b.agent === "gemini" || b.agent === "claude")
+        ? b.agent
+        : (curAgent === "codex" || curAgent === "gemini") ? curAgent : "claude";
+      const r = await (sd.claudeLogin ? sd.claudeLogin(target) : agentLogin.start(target));
       return send(res, 200, { ok: true, ...r });
+    }
+    if (path === "/api/gemini-key") {
+      if (typeof b.apiKey !== "string") throw new HttpError(400, "apiKey 문자열이 필요합니다.");
+      const hasKey = saveGeminiApiKey(b.apiKey);
+      probeCache = null;
+      return send(res, 200, { ok: true, hasKey });
     }
     if (path === "/api/check") {
       const skipAgent = b.skipAgent === true;
@@ -448,6 +493,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
         folders: Array.isArray(b.folders) ? b.folders.filter((x): x is string => typeof x === "string") : [],
         planScale: typeof b.planScale === "number" ? b.planScale : 1,
         output: typeof b.output === "string" ? b.output : "",
+        agent: (b.agent === "codex" || b.agent === "gemini" || b.agent === "claude") ? b.agent : "claude",
       };
       try {
         const r = await (sd.create ?? createSetupConfig)(input, { adoptExisting: b.adopt === true });
@@ -721,7 +767,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     loginUrl: () => `http://127.0.0.1:${port}/?c=${mintCode()}`, port,
     close: () => new Promise<void>((ok) => {
       if (idleTimer) clearInterval(idleTimer);
-      claudeLogin.stop();
+      agentLogin.stop();
       if (job?.child) killTree(job.child);
       if (masterTimer) clearTimeout(masterTimer);
       server.close(() => ok());

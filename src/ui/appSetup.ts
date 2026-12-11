@@ -164,7 +164,7 @@ var MARK = { ok: "✔", warn: "!", fail: "✘" };
 var MARK_SR = { ok: "통과", warn: "주의", fail: "실패" };
 function checkList(ctx) {
   var out = [];
-  if (ctx.checking) out.push(el("p", { class: "waiting", role: "status" }, [el("span", { class: "spin", "aria-hidden": "true" }), "점검 중 · Claude 연결 확인 중… 최대 1분"]));
+  if (ctx.checking) out.push(el("p", { class: "waiting", role: "status" }, [el("span", { class: "spin", "aria-hidden": "true" }), "점검 중 · AI 에이전트 연결 확인 중… 최대 1분"]));
   if (ctx.checks) out.push(el("ul", { class: "checks", "aria-label": "점검 결과" }, ctx.checks.map(function (it) {
     var m = checkMark(it);
     return el("li", { class: "chk is-" + m }, [
@@ -191,9 +191,15 @@ function stripQuotes(p) { var s = String(p || "").trim(); return s.length >= 2 &
 var W = null;
 var STEPS = ["대학", "폴더", "요금제·결과 폴더", "점검"];
 var PLAN_HELP = { 1: "기준 (1배)", 5: "Pro의 5배", 20: "Pro의 20배" };
+var AGENTS = [
+  ["claude", "Claude Code", "Claude Pro/Max 구독 · 별도 설치 없어도 브라우저 로그인 가능"],
+  ["codex", "Codex", "ChatGPT Plus/Pro/Team 구독 · 브라우저 로그인 가능"],
+  ["gemini", "Gemini API", "Google AI Studio API 키 · 로그인 만료 없이 바로 사용"]
+];
+function agentTitle(a) { return a === "codex" ? "Codex" : a === "gemini" ? "Gemini API" : "Claude Code"; }
 
 function wizInit() {
-  return { pre: "intro", claude: null, claudeChecking: false, claudeSkipped: false, step: 1, university: "", sugUni: null, keywords: [], kwIn: "", folders: [], pathIn: "", planScale: 1, output: "", outputAuto: true,
+  return { pre: "intro", agent: "claude", geminiKey: "", geminiSaving: false, claude: null, claudeChecking: false, claudeSkipped: false, step: 1, university: "", sugUni: null, keywords: [], kwIn: "", folders: [], pathIn: "", planScale: 1, output: "", outputAuto: true,
     errs: [], busy: null, picking: null, pickMsg: null, saved: false, savedOut: "", checks: null, checking: false };
 }
 function enterSetup() {
@@ -234,20 +240,36 @@ function goPre(p) {
   if (p === "claude" && !W.claude && !W.claudeChecking) checkClaude();
 }
 function checkClaude() {
+  var ag = (W && W.agent) || "claude";
   W.claudeChecking = true; renderSetup();
-  api("GET", "/api/claude-status").then(function (r) {
-    if (!W) return;
+  api("GET", "/api/claude-status?agent=" + encodeURIComponent(ag) + "&probe=1").then(function (r) {
+    if (!W || (W.agent || "claude") !== ag) return;
     W.claudeChecking = false;
     W.claude = r.ok ? r.json : { installed: null, agent: { ok: false, kind: "error", label: errMsg(r) } };
     if (W.claude && W.claude.agent && W.claude.agent.ok) W.claudeLogin = null;
     renderSetup();
   }, function () { if (W) { W.claudeChecking = false; netErr(); renderSetup(); } });
 }
+function saveGeminiKeyWiz() {
+  if (!W || W.geminiSaving) return;
+  var key = String(W.geminiKey || "").trim();
+  if (!key) { toast("Gemini API 키를 입력하세요", "err"); return; }
+  W.geminiSaving = true; renderSetup();
+  api("POST", "/api/gemini-key", { apiKey: key }).then(function (r) {
+    if (!W) return;
+    W.geminiSaving = false;
+    if (!r.ok) { toast(errMsg(r), "err"); renderSetup(); return; }
+    W.geminiKey = "";
+    toast("Gemini API 키를 저장했습니다 — 연결을 확인합니다");
+    checkClaude();
+  }, function () { if (W) { W.geminiSaving = false; netErr(); renderSetup(); } });
+}
 function startClaudeLoginWiz() {
   if (!W || (W.claudeLogin && W.claudeLogin.running)) return;
+  var ag = W.agent || "claude";
   W.claudeLogin = { running: true, url: null, error: null };
   renderSetup();
-  api("POST", "/api/claude-login", {}).then(function (r) {
+  api("POST", "/api/claude-login", { agent: ag }).then(function (r) {
     if (!W) return;
     if (!r.ok) { W.claudeLogin = { running: false, url: null, error: errMsg(r) }; renderSetup(); return; }
     W.claudeLogin = r.json;
@@ -259,13 +281,14 @@ function startClaudeLoginWiz() {
 function pollClaudeLoginWiz() {
   setTimeout(function () {
     if (!W || !W.claudeLogin || !W.claudeLogin.running) return;
+    var ag = W.agent || "claude";
     api("GET", "/api/claude-login").then(function (r) {
       if (!W) return;
       if (!r.ok) { W.claudeLogin = null; renderSetup(); return; }
       W.claudeLogin = r.json;
       renderSetup();
       if (r.json && r.json.running) pollClaudeLoginWiz();
-      else if (r.json && r.json.code === 0) { toast("Claude 로그인 완료 — 연결을 확인합니다"); checkClaude(); }
+      else if (r.json && r.json.code === 0) { toast(agentTitle(ag) + " 로그인 완료 — 연결을 확인합니다"); checkClaude(); }
     }, function () { if (W) { W.claudeLogin = null; renderSetup(); } });
   }, 1500);
 }
@@ -278,49 +301,73 @@ function introView() {
     ["3", "Master Record", "채택한 경험을 분류·최신순으로 모은 master.html을 만듭니다. 한 줄·STAR 복사, 인쇄·PDF가 됩니다."]
   ].map(function (f) { return el("li", {}, [el("span", { class: "flow-n", "aria-hidden": "true", text: f[0] }), el("div", {}, [el("strong", { text: f[1] }), el("p", { text: f[2] })])]); })));
   out.push(el("div", { class: "privacy" }, [
-    el("h2", { text: "개인정보와 사용량" }),
+    el("h2", { text: "개인정보와 AI 연결" }),
     el("ul", {}, [
       el("li", {}, [el("strong", { text: "내 PC에만 남는 것: " }), "원본 파일, 파일 카드, 경험 카드, 결과(master). 화면은 이 PC(localhost)에서만 열립니다."]),
-      el("li", {}, [el("strong", { text: "내 Claude로 보내는 것: " }), "주민번호·전화번호·계좌·카드·여권번호를 가린 본문 일부, 폴더 경로와 파일 이름 예시, 내 답변. 신분·금융 서류와 비밀번호·키 파일은 보내지 않습니다."]),
-      el("li", {}, [el("strong", { text: "사용량: " }), "분석은 내 Claude Code 구독을 씁니다. 한 번 실행할 때 5시간 사용량의 정한 비율(기본 Pro 기준 30%)에 닿으면 멈추고 다음 실행에서 이어 합니다."])
+      el("li", {}, [el("strong", { text: "선택한 AI로 보내는 것: " }), "주민번호·전화번호·계좌·카드·여권번호를 가린 본문 일부, 폴더 경로와 파일 이름 예시, 내 답변. 신분·금융 서류와 비밀번호·키 파일은 보내지 않습니다."]),
+      el("li", {}, [el("strong", { text: "사용량: " }), "Claude Code·Codex 구독 또는 Gemini API 키 중 편한 방식을 선택합니다. 한 번 실행할 때 정한 예산 비율에 닿으면 멈추고 다음 실행에서 이어 합니다."])
     ])
   ]));
   return out;
 }
 function claudeView() {
-  var c = W.claude, chk = W.claudeChecking;
-  var out = stepHead("Claude Code 준비", "분석은 이 PC에 설치된 Claude Code(내 구독)로 합니다. 설치와 로그인을 확인합니다.");
+  var ag = W.agent || "claude", name = agentTitle(ag), c = W.claude, chk = W.claudeChecking;
+  var out = stepHead("AI 에이전트 준비", "분석에 사용할 AI(Claude Code · Codex · Gemini API)를 고르고 연결을 확인합니다.");
+  out.push(el("fieldset", { class: "plans", style: "margin-bottom:14px" }, [el("legend", { text: "사용할 AI 에이전트" })].concat(AGENTS.map(function (a) {
+    return el("label", { class: "plan" }, [
+      el("input", { type: "radio", name: "w-agent", "data-k": "w:agent:" + a[0], checked: ag === a[0], disabled: chk,
+        onchange: function () { W.agent = a[0]; W.claude = null; W.claudeLogin = null; checkClaude(); } }),
+      el("span", {}, [el("b", { text: a[1] }), el("small", { text: a[2] })])
+    ]);
+  }))));
   var row = function (ok, label, detail) {
     return el("li", { class: "chk is-" + (ok === null ? "warn" : ok ? "ok" : "fail") }, [
       el("span", { class: "chk-m", "aria-hidden": "true", text: ok === null ? "…" : ok ? "✔" : "✘" }),
       el("span", { class: "chk-l", text: label }), detail ? el("span", { class: "chk-f", text: detail }) : null]);
   };
-  if (chk) out.push(el("p", { class: "waiting", role: "status" }, [el("span", { class: "spin", "aria-hidden": "true" }), "확인 중 · Claude에 짧은 연결 확인을 보냅니다(최대 1분)"]));
+  if (chk) out.push(el("p", { class: "waiting", role: "status" }, [el("span", { class: "spin", "aria-hidden": "true" }), "확인 중 · " + name + " 연결을 확인합니다(최대 1분)"]));
   if (c) {
     var inst = !!c.installed, okA = !!(c.agent && c.agent.ok);
     out.push(el("ul", { class: "checks" }, [
-      row(inst, inst ? "Claude Code 설치됨 (" + c.installed + ")" : "Claude Code가 설치돼 있지 않습니다"),
-      row(inst ? okA : null, okA ? "로그인·연결 확인됨" : inst ? "연결 실패" : "설치 후 확인합니다", inst && !okA && c.agent ? (c.agent.kind === "auth" ? "로그인이 필요합니다" : c.agent.label) : null)
+      ag === "gemini"
+        ? row(inst, inst ? "Gemini API 키 저장됨 (" + c.installed + ")" : "Gemini API 키가 아직 설정되지 않았습니다")
+        : row(inst || okA, inst ? name + " 확인됨 (" + c.installed + ")" : "내장 " + name + " 에이전트(ACP) 사용 가능", !inst ? "PC에 CLI를 따로 설치하지 않아도 브라우저 로그인을 바로 쓸 수 있습니다" : null),
+      row(okA, okA ? "로그인·연결 확인됨" : (c.agent && c.agent.kind === "auth" ? (ag === "gemini" ? "API 키 입력 필요" : "로그인 필요") : "연결 확인 필요"),
+        !okA && c.agent ? (c.agent.kind === "auth" ? (ag === "gemini" ? "아래에 Gemini API 키를 입력하세요" : "아래 버튼으로 브라우저 로그인을 진행하세요") : c.agent.label) : null)
     ]));
-    if (!inst) out.push(el("div", { class: "howto" }, [
-      el("h2", { text: "설치하기" }),
-      el("p", { text: OS_WIN ? "PowerShell을 열고 아래 명령을 실행하세요(공식 설치 안내: claude.com/claude-code)." : "터미널을 열고 아래 명령을 실행하세요(공식 설치 안내: claude.com/claude-code)." }),
-      el("pre", { class: "cmd", text: OS_WIN ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash" }),
-      el("p", { class: "lead small", text: "Node.js가 있으면 npm install -g @anthropic-ai/claude-code 로도 설치할 수 있습니다. 설치 후 [다시 확인]을 누르세요." })
-    ]));
-    else if (!okA) {
-      var lg = W.claudeLogin;
-      out.push(el("div", { class: "howto" }, [
-        el("h2", { text: "로그인하기" }),
-        el("p", { text: "아래 버튼을 누르면 브라우저에서 Claude 로그인 창이 열립니다. 로그인을 마치면 자동으로 연결을 확인합니다." }),
-        el("div", { class: "inline", style: "margin:8px 0" }, [
-          el("button", { type: "button", class: "btn primary", "data-k": "w:claudelogin", disabled: !!(lg && lg.running) || chk, onclick: startClaudeLoginWiz,
-            text: lg && lg.running ? "브라우저 로그인 대기 중…" : "브라우저로 Claude 로그인" }),
-          lg && lg.url ? el("a", { href: lg.url, target: "_blank", rel: "noopener noreferrer", class: "btn", text: "로그인 창이 안 뜨면 직접 열기" }) : null
-        ]),
-        lg && lg.error ? el("p", { class: "err", style: "margin:4px 0", text: lg.error }) : null,
-        el("p", { class: "lead small", text: "직접 실행하려면 " + (OS_WIN ? "명령 프롬프트나 PowerShell" : "터미널") + "에서 claude auth login 을 실행한 뒤 [다시 확인]을 누르세요." })
-      ]));
+    if (!okA) {
+      if (ag === "gemini") {
+        out.push(el("div", { class: "howto" }, [
+          el("h2", { text: "Gemini API 키 설정" }),
+          el("p", { text: "Google AI Studio(aistudio.google.com/apikey)에서 발급한 API 키를 입력하세요. 이 PC의 ~/.masterportfolio/gemini-key 에만 안전하게 저장됩니다." }),
+          el("div", { class: "inline", style: "margin:8px 0" }, [
+            inp("w:gemkey", W.geminiKey, function (v) { W.geminiKey = v; }, { type: "password", placeholder: "AIza... API 키 입력", "aria-label": "Gemini API 키", onkeydown: onEnter(saveGeminiKeyWiz) }),
+            el("button", { type: "button", class: "btn primary", "data-k": "w:gemsave", disabled: W.geminiSaving || chk, onclick: saveGeminiKeyWiz,
+              text: W.geminiSaving ? "저장 중…" : "키 저장 후 연결 확인" })
+          ]),
+          el("p", { class: "lead small", text: "환경 변수 GEMINI_API_KEY 를 설정해 둔 경우에도 자동으로 인식됩니다. (gemini-2.5-flash / gemini-2.5-pro 사용)" })
+        ]));
+      } else {
+        var lg = W.claudeLogin;
+        out.push(el("div", { class: "howto" }, [
+          el("h2", { text: name + " 브라우저 로그인" }),
+          el("p", { text: "아래 버튼을 누르면 브라우저에서 로그인 창이 열립니다. PC에 " + name + " CLI가 없어도 내장 에이전트로 로그인하고 연결을 자동 확인합니다." }),
+          el("div", { class: "inline", style: "margin:8px 0" }, [
+            el("button", { type: "button", class: "btn primary", "data-k": "w:claudelogin", disabled: !!(lg && lg.running) || chk, onclick: startClaudeLoginWiz,
+              text: lg && lg.running ? "브라우저 로그인 대기 중…" : "브라우저로 " + name + " 로그인" }),
+            lg && lg.url ? el("a", { href: lg.url, target: "_blank", rel: "noopener noreferrer", class: "btn", text: "로그인 창이 안 뜨면 직접 열기" }) : null
+          ]),
+          lg && lg.error ? el("p", { class: "err", style: "margin:4px 0", text: lg.error }) : null,
+          el("details", { style: "margin-top:8px" }, [
+            el("summary", { class: "muted small", style: "cursor:pointer", text: "직접 CLI를 설치하거나 터미널에서 로그인하려면" }),
+            el("div", { style: "margin-top:6px" }, [
+              el("p", { class: "lead small", text: ag === "claude"
+                ? (OS_WIN ? "PowerShell: irm https://claude.ai/install.ps1 | iex  후  claude auth login" : "터미널: curl -fsSL https://claude.ai/install.sh | bash  후  claude auth login")
+                : "터미널: npm install -g @openai/codex  후  codex login" })
+            ])
+          ])
+        ]));
+      }
     }
     else out.push(el("p", { class: "lead", text: "준비됐습니다. [다음]을 누르세요." }));
   }
@@ -544,7 +591,8 @@ function step2() {
 }
 function step3() {
   var out = stepHead("요금제와 결과 폴더", null);
-  out.push(el("fieldset", { class: "plans" }, [el("legend", { text: "Claude 요금제 · 사용량 예산을 Pro 기준으로 환산" })].concat(PLANS.map(function (p) {
+  var ag = W.agent || "claude";
+  out.push(el("fieldset", { class: "plans" }, [el("legend", { text: ag === "gemini" ? "사용량 기준 · 무료/유료 한도 조절에 사용" : agentTitle(ag) + " 요금제 · 사용량 예산을 기준(1배)으로 환산" })].concat(PLANS.map(function (p) {
     return el("label", { class: "plan" }, [
       el("input", { type: "radio", name: "w-plan", "data-k": "w:plan:" + p[0], checked: W.planScale === p[0], onchange: function () { W.planScale = p[0]; W.errs = []; renderSetup(); } }),
       el("span", {}, [el("b", { text: p[1] }), el("small", { text: PLAN_HELP[p[0]] })])
@@ -573,6 +621,7 @@ function step4() {
   var plan = PLANS.filter(function (x) { return x[0] === W.planScale; })[0];
   var o = stepHead("이대로 저장할까요?", "저장하면 결과 폴더를 만들고 설정 파일을 씁니다. 다음으로 환경을 점검합니다.");
   o.push(el("dl", { class: "sum" }, [
+    el("dt", { text: "AI 에이전트" }), el("dd", { text: agentTitle(W.agent || "claude") }),
     el("dt", { text: "대학" }), el("dd", { text: p.university || "건너뜀" }),
     el("dt", { text: "검색 이름" }), el("dd", { text: p.keywords.length ? p.keywords.join(", ") : "없음" }),
     el("dt", { text: "스캔 폴더 " + p.folders.length + "개" }), el("dd", {}, [el("ul", {}, p.folders.map(function (f) { return el("li", { class: "mono", text: f }); }))]),
@@ -591,11 +640,12 @@ document.addEventListener("keydown", function (ev) {
 
 /* ---------- 설정 화면 ---------- */
 var ST = null;
-function formOf(j) { return { scanFolders: j.scanFolders.slice(), planScale: j.planScale, fiveHourShare: j.fiveHourShare, keywords: j.keywords.join(", ") }; }
+function formOf(j) { return { scanFolders: j.scanFolders.slice(), planScale: j.planScale, fiveHourShare: j.fiveHourShare, keywords: j.keywords.join(", "), agent: j.agent || "claude", codexModel: j.codexModel || "" }; }
 function openSettings() {
   if (S.settings) return;
   ST = { data: null, err: null, form: null, base: null, pct: "", pathIn: "", sugg: null, suggBusy: false, scopeQ: "", confirm: null,
     checks: null, checking: false, saving: false, errs: [], picking: null, pickMsg: null, leave: false,
+    geminiKey: "", geminiSaving: false,
     cloudUrl: "", cloudUser: "", cloudApiKey: "", cloudEncKey: "", cloudSaving: false };
   S.settings = true; closeMenu();
   $("app").inert = true; $("topnav").inert = true; $("settings").hidden = false;
@@ -651,7 +701,12 @@ function saveSettings() {
   api("POST", "/api/settings", body).then(function (r) {
     if (!ST) return;
     ST.saving = false;
-    if (r.ok) { toast("설정을 저장했습니다"); ST.leave = false; fetchSettings(true, false); return; }
+    if (r.ok) {
+      toast("설정을 저장했습니다"); ST.leave = false;
+      fetchSettings(true, false);
+      if (body.agent) { S.agentName = body.agent; fetchAgent(true); }
+      return;
+    }
     ST.errs = r.json && r.json.errors && r.json.errors.length ? r.json.errors : [errMsg(r)];
     renderSettings();
   }, function () { if (ST) { ST.saving = false; netErr(); renderSettings(); } });
@@ -703,7 +758,7 @@ function renderSettings() {
         : [el("p", { class: "muted", text: "불러오는 중…" })]));
       return;
     }
-    [setQuestions(), setFolders(), setPlan(), setKeywords(), setScope(), setCloud(), setOutput(), setCheck()].forEach(function (c) { if (c) inner.appendChild(c); });
+    [setQuestions(), setAgent(), setFolders(), setPlan(), setKeywords(), setScope(), setCloud(), setOutput(), setCheck()].forEach(function (c) { if (c) inner.appendChild(c); });
     if (ST.focusQ) { ST.focusQ = false; setTimeout(function () { var h = $("set-h-q"); if (h) { h.scrollIntoView({ block: "start" }); var b = document.querySelector('[data-k^="set:qa:"]'); if (b) b.focus({ preventScroll: true }); } }, 0); }
   });
 }
@@ -763,6 +818,45 @@ function setFolders() {
   }
   return card("set-h-f", "스캔 폴더", "이 폴더들 안에서 새 자료를 찾습니다. 바꾼 뒤 [저장]을 누르세요.", kids);
 }
+function saveGeminiKeySet() {
+  if (!ST || ST.geminiSaving) return;
+  var key = String(ST.geminiKey || "").trim();
+  if (!key) { toast("Gemini API 키를 입력하세요", "err"); return; }
+  ST.geminiSaving = true; renderSettings();
+  api("POST", "/api/gemini-key", { apiKey: key }).then(function (r) {
+    if (!ST) return;
+    ST.geminiSaving = false;
+    if (!r.ok) { toast(errMsg(r), "err"); renderSettings(); return; }
+    ST.geminiKey = "";
+    toast("Gemini API 키를 저장했습니다");
+    fetchSettings(false, false);
+    if (ST.form && ST.form.agent === "gemini") fetchAgent(true);
+  }, function () { if (ST) { ST.geminiSaving = false; netErr(); renderSettings(); } });
+}
+function setAgent() {
+  var f = ST.form, ag = f.agent || "claude";
+  var kids = [
+    el("fieldset", { class: "plans" }, [el("legend", { text: "에이전트 선택 (바꾼 뒤 오른쪽 위 [저장]을 누르세요)" })].concat(AGENTS.map(function (a) {
+      return el("label", { class: "plan" }, [
+        el("input", { type: "radio", name: "set-agent", "data-k": "set:agent:" + a[0], checked: ag === a[0], onchange: function () { f.agent = a[0]; renderSettings(); } }),
+        el("span", {}, [el("b", { text: a[1] }), el("small", { text: a[2] })])
+      ]);
+    })))
+  ];
+  if (ag === "codex") {
+    kids.push(el("h3", { class: "sub-h", text: "Codex 모델 (선택)" }));
+    kids.push(inp("set:codexm", f.codexModel || "", function (v) { f.codexModel = v; }, { placeholder: "기본 모델 사용 (예: gpt-5.3-codex)", "aria-label": "Codex 모델", onchange: function () { renderSettings(); } }));
+  }
+  if (ag === "gemini") {
+    kids.push(el("h3", { class: "sub-h", text: "Gemini API 키 (" + (ST.data.hasGeminiKey ? "저장됨" : "미설정") + ")" }));
+    kids.push(el("div", { class: "inline" }, [
+      inp("set:gemkey", ST.geminiKey, function (v) { ST.geminiKey = v; }, { type: "password", placeholder: ST.data.hasGeminiKey ? "새 키를 입력해 교체 (비워 두면 유지)" : "AIza... API 키 입력", "aria-label": "Gemini API 키", onkeydown: onEnter(saveGeminiKeySet) }),
+      el("button", { type: "button", class: "btn sm primary", "data-k": "set:gemsave", disabled: ST.geminiSaving || busy(), onclick: saveGeminiKeySet, text: ST.geminiSaving ? "저장 중…" : "API 키 저장" })
+    ]));
+    kids.push(el("p", { class: "lead small", style: "margin:6px 0 0", text: "키는 ~/.masterportfolio/gemini-key 에만 저장됩니다. (gemini-2.5-flash / gemini-2.5-pro 사용)" }));
+  }
+  return card("set-h-a", "AI 에이전트", "Claude Code · Codex · Gemini API 중 사용할 백엔드를 고릅니다.", kids);
+}
 function setPlan() {
   var f = ST.form;
   var num, range;
@@ -776,15 +870,15 @@ function setPlan() {
     oninput: function (ev) { sync(ev.target.value, range); }, onchange: function () { renderSettings(); } });
   num = el("input", { type: "number", class: "inp", min: "5", max: "100", step: "1", value: ST.pct, "data-k": "set:pct", "aria-label": "예산 비율 (%) 숫자 입력",
     oninput: function (ev) { sync(ev.target.value, num); }, onchange: function () { renderSettings(); } });
-  return card("set-h-p", "요금제와 사용량", "사용량 예산을 Pro 기준으로 환산합니다.", [
-    el("fieldset", { class: "plans" }, [el("legend", { text: "Claude 요금제" })].concat(PLANS.map(function (p) {
+  return card("set-h-p", "요금제와 사용량", "사용량 예산을 기준(1배)으로 환산합니다.", [
+    el("fieldset", { class: "plans" }, [el("legend", { text: "구독 요금제 (또는 API 사용량 한도 배율)" })].concat(PLANS.map(function (p) {
       return el("label", { class: "plan" }, [
         el("input", { type: "radio", name: "set-plan", "data-k": "set:plan:" + p[0], checked: f.planScale === p[0], onchange: function () { f.planScale = p[0]; renderSettings(); } }),
         el("span", {}, [el("b", { text: p[1] }), el("small", { text: PLAN_HELP[p[0]] })])
       ]);
     }))),
-    el("h3", { class: "sub-h", text: "예산 비율 (5~100%, Pro 기준)" }),
-    el("p", { class: "lead small", style: "margin:0", text: "5시간 사용량 가운데 이 도구가 쓸 몫입니다. 낮출수록 다른 Claude 사용에 여유가 남습니다." }),
+    el("h3", { class: "sub-h", text: "예산 비율 (5~100%, 1배 기준)" }),
+    el("p", { class: "lead small", style: "margin:0", text: "5시간 사용량 가운데 이 도구가 쓸 몫입니다. 낮출수록 다른 AI 작업에 여유가 남습니다." }),
     el("div", { class: "share" }, [range, num, el("span", { text: "%" })])
   ]);
 }
@@ -904,7 +998,7 @@ function setOutput() {
     el("p", { class: "lead small", style: "margin:6px 0 0", text: "결과 폴더는 여기서 바꿀 수 없습니다. 바꾸려면 터미널에서 mp init을 실행하세요." })]);
 }
 function setCheck() {
-  return card("set-h-c", "환경 점검", "Node·결과 폴더 쓰기·스캔 폴더 읽기·Claude 연결을 확인합니다.", [
+  return card("set-h-c", "환경 점검", "Node·결과 폴더 쓰기·스캔 폴더 읽기·선택한 AI 에이전트 연결을 확인합니다.", [
     el("button", { type: "button", class: "btn", "data-k": "set:check", disabled: ST.checking, onclick: function () { runCheck(ST, renderSettings); }, text: ST.checks ? "다시 점검" : "환경 점검" })
   ].concat(checkList(ST)));
 }

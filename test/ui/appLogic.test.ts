@@ -148,3 +148,18 @@ describe("setup & settings logic (11.6)", () => {
     expect(["#/exp", "#/master", "#/chat", "#/help", "#/exp?x", "#프로젝트", "#/nope"].map(L.routeOf)).toEqual(["exp", "master", "chat", "help", "exp", "exp", "exp"]);
   });
 });
+
+describe("multi-agent setupPayload & settingsDiff", () => {
+  it("setupPayload includes agent only when non-default", () => {
+    const base = { university: "", keywords: [], folders: [{ path: "/a", checked: true, kind: "user" }], planScale: 1, output: "/out" };
+    expect(L.setupPayload({ ...base, agent: "claude" })).not.toHaveProperty("agent");
+    expect(L.setupPayload({ ...base, agent: "codex" }).agent).toBe("codex");
+    expect(L.setupPayload({ ...base, agent: "gemini" }).agent).toBe("gemini");
+  });
+
+  it("settingsDiff detects agent and codexModel changes", () => {
+    const b = { scanFolders: ["/a"], planScale: 1, fiveHourShare: 0.3, keywords: "", agent: "claude", codexModel: "" };
+    expect(L.settingsDiff({ ...b }, b)).toEqual({});
+    expect(L.settingsDiff({ ...b, agent: "codex", codexModel: "gpt-5.3-codex" }, b)).toEqual({ agent: "codex", codexModel: "gpt-5.3-codex" });
+  });
+});
