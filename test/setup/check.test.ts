@@ -107,4 +107,32 @@ describe("createClaudeLoginRunner", () => {
     fakeChild.emit("close", 0);
     expect(r.status().code).toBe(0);
   });
+
+  it("avoids duplicate browser launch when CLI prints Opening browser, and forwards submitted OAuth code to stdin", async () => {
+    const opened: string[] = [];
+    const written: string[] = [];
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdin: { writable: true, write: (s: string) => { written.push(s); return true; } },
+      stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      exitCode: null as number | null,
+      signalCode: null,
+      kill: () => true,
+    });
+    const r = createAgentLoginRunner({
+      versionFn: async () => "2.1.330 (Claude Code)",
+      open: (u) => { opened.push(u); return true; },
+      spawnFn: (() => fakeChild) as never,
+    });
+    await r.start("claude");
+    fakeChild.stdout.emit("data", "Opening browser to sign in…\nhttps://claude.ai/oauth/authorize?z-test\nPaste code here if prompted > ");
+    expect(opened).toEqual([]);
+    expect(r.status().url).toBe("https://claude.ai/oauth/authorize?z-test");
+    expect(r.status().needsCode).toBe(true);
+    expect(r.submitCode("  my-auth-code  ")).toBe(true);
+    expect(written).toEqual(["my-auth-code\n"]);
+    fakeChild.exitCode = 0;
+    fakeChild.emit("close", 0);
+    expect(r.status().needsCode).toBeUndefined();
+  });
 });

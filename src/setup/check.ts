@@ -101,7 +101,7 @@ export async function agentVersion(agent: SupportedAgent = "claude"): Promise<st
 /** Claude Code CLI가 설치돼 있으면 버전 문자열, 없으면 null(처음 화면 11.7) */
 export const claudeVersion = (): Promise<string | null> => agentVersion("claude");
 
-export type ClaudeLoginStatus = { running: boolean; agent?: SupportedAgent; url: string | null; code: number | null; error: string | null };
+export type ClaudeLoginStatus = { running: boolean; agent?: SupportedAgent; url: string | null; code: number | null; error: string | null; needsCode?: boolean };
 
 /**
  * 에이전트(Claude / Codex) OAuth 브라우저 로그인을 백그라운드로 시작한다.
@@ -138,7 +138,7 @@ export function createAgentLoginRunner(deps: {
     }
     if (state.running && (child || acpBridge)) return { ...state, started: false };
     ensureClaudeOnPath();
-    const timeoutMs = deps.timeoutMs ?? 180_000;
+    const timeoutMs = deps.timeoutMs ?? 240_000;
     const ver = await (deps.versionFn ?? agentVersion)(agent);
 
     // Codex가 전역 설치되어 있지 않으면 codex-acp 내장 @openai/codex의 ACP authenticate("chat-gpt") 사용
@@ -172,7 +172,7 @@ export function createAgentLoginRunner(deps: {
     const open = deps.open ?? openBrowser;
     state = { running: true, agent, url: null, code: null, error: null };
     const p = spawnFn(plan.file, plan.args, {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       shell: false,
       windowsVerbatimArguments: plan.windowsVerbatimArguments,
@@ -180,6 +180,9 @@ export function createAgentLoginRunner(deps: {
     child = p;
     let opened = false;
     const onText = (chunk: string) => {
+      // claude CLI가 자체적으로 브라우저를 연다고 출력하면 중복 탭을 띄우지 않고 URL만 기록한다
+      if (/Opening browser/i.test(chunk)) opened = true;
+      if (/Paste code/i.test(chunk)) state.needsCode = true;
       const m = chunk.match(/https:\/\/[^\s"'<>]+/);
       if (m && !state.url) {
         state.url = m[0];
@@ -198,11 +201,12 @@ export function createAgentLoginRunner(deps: {
     p.once("close", (code) => {
       if (timer) { clearTimeout(timer); timer = null; }
       child = null;
-      state = { ...state, running: false, code: code ?? 1, error: code === 0 ? null : (state.error ?? `종료 코드 ${code ?? 1}`) };
+      const next: ClaudeLoginStatus = { running: false, agent, url: state.url, code: code ?? 1, error: code === 0 ? null : (state.error ?? `종료 코드 ${code ?? 1}`) };
+      state = next;
     });
     timer = setTimeout(() => {
       if (child) {
-        state.error = "로그인 대기 시간이 초과되었습니다 (3분).";
+        state.error = "로그인 대기 시간이 초과되었습니다 (4분).";
         stop();
         state.running = false;
         state.code = 1;
@@ -212,8 +216,16 @@ export function createAgentLoginRunner(deps: {
     return { ...state, started: true };
   };
 
+  const submitCode = (rawCode: string): boolean => {
+    const trimmed = rawCode.trim();
+    if (!trimmed || !child?.stdin || !child.stdin.writable) return false;
+    child.stdin.write(trimmed + "\n");
+    return true;
+  };
+
   return {
     start,
+    submitCode,
     status: (): ClaudeLoginStatus => ({ ...state }),
     stop,
   };

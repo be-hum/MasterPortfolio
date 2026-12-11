@@ -414,7 +414,7 @@ var S = {
   sel: null, open: null, order: [], activeG: null, checked: {}, skipped: {}, drafts: {},
   editing: false, form: null, form0: null, fileView: null, showLog: false, polling: false, menu: false,
   cloud: null, cloudBusy: false, chatMsgs: [], chatMode: "fast", chatSync: true, chatBusy: false, chatJd: "", chatQ: "",
-  claudeLogin: null, agentName: "claude",
+  claudeLogin: null, agentName: "claude", loginCode: "",
   route: LIVE ? null : "exp"
 };
 
@@ -1038,6 +1038,16 @@ function fetchAgent(refresh) {
     if (refresh && S.agent && S.agent.ok) toast(mainAgentLabel() + " 연결 확인됨");
   }, function () { S.agentChecking = false; renderHints(); });
 }
+function submitLoginCodeHint() {
+  var code = String(S.loginCode || "").trim();
+  if (!code) { toast("브라우저에 표시된 인증 코드를 붙여넣으세요", "err"); return; }
+  api("POST", "/api/claude-login/code", { code: code }).then(function (r) {
+    if (!r.ok) { toast(errMsg(r), "err"); return; }
+    S.loginCode = "";
+    toast("인증 코드를 전달했습니다");
+    renderHints();
+  }, netErr);
+}
 function startClaudeLoginHint() {
   if (S.agentName === "gemini") { openSettings(); return; }
   if (S.claudeLogin && S.claudeLogin.running) return;
@@ -1116,6 +1126,8 @@ function fillHints(H) {
       auth && isGem ? el("button", { type: "button", class: "btn sm primary", "data-k": "agent:openset", onclick: openSettings, text: "⚙ 설정에서 키 입력" }) : null,
       auth && !isGem ? el("button", { type: "button", class: "btn sm primary", "data-k": "agent:login", disabled: !!(lg && lg.running) || S.agentChecking, onclick: startClaudeLoginHint, text: lg && lg.running ? "로그인 대기 중…" : "브라우저로 로그인" }) : null,
       auth && !isGem && lg && lg.url ? el("a", { href: lg.url, target: "_blank", rel: "noopener noreferrer", class: "btn sm", text: "직접 열기" }) : null,
+      auth && S.agentName === "claude" && lg && lg.running ? inp("agent:code", S.loginCode, function (v) { S.loginCode = v; }, { placeholder: "코드가 떴으면 붙여넣기", style: "max-width:190px;padding:4px 8px;font-size:12px", "aria-label": "인증 코드" }) : null,
+      auth && S.agentName === "claude" && lg && lg.running ? el("button", { type: "button", class: "btn sm", "data-k": "agent:codesend", onclick: submitLoginCodeHint, text: "코드 전송" }) : null,
       el("button", { type: "button", class: auth ? "btn sm" : "btn sm primary", "data-k": "agent:recheck", disabled: S.agentChecking, onclick: function () { fetchAgent(true); }, text: S.agentChecking ? "확인 중…" : "다시 확인" }),
       el("button", { type: "button", class: "btn sm ghost", "data-k": "agent:close", onclick: function () { S.agentClosed = true; renderHints(); }, text: "닫기" })
     ]));

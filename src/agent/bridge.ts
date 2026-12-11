@@ -87,7 +87,8 @@ export class AcpBridge {
   /** 핸드셰이크 요청을 시간 제한과 함께 기다린다. 시간 초과 시 AgentError("timeout"). */
   private async handshake<T>(what: string, req: Promise<T>): Promise<T> {
     req.catch(() => {}); // 시간 초과 뒤 늦게 실패해도 처리되지 않은 거부가 되지 않게 한다
-    const ms = this.opts.handshakeTimeoutMs ?? 60_000;
+    const base = this.opts.handshakeTimeoutMs ?? 60_000;
+    const ms = what === "initialize" && this.cfg.command === "npx" ? Math.max(base, 180_000) : base;
     let r: T | typeof TIMED_OUT;
     try { r = await within(req, ms); } catch (e) { throw this.fail(e); }
     if (r === TIMED_OUT) {

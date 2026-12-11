@@ -324,7 +324,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     }, o.masterDelayMs ?? 400);
   };
 
-  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/claude-login", "/api/gemini-key", "/api/heartbeat"]);
+  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/claude-login", "/api/claude-login/code", "/api/gemini-key", "/api/heartbeat"]);
   const busyErr = () => new HttpError(409, "작업 실행 중에는 수정할 수 없습니다. 끝난 뒤 다시 시도하세요.");
 
   async function settingsPost(b: Record<string, unknown>, dir: string) {
@@ -461,6 +461,12 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
         : (curAgent === "codex" || curAgent === "gemini") ? curAgent : "claude";
       const r = await (sd.claudeLogin ? sd.claudeLogin(target) : agentLogin.start(target));
       return send(res, 200, { ok: true, ...r });
+    }
+    if (path === "/api/claude-login/code") {
+      const code = typeof b.code === "string" ? b.code.trim() : "";
+      if (!code) throw new HttpError(400, "인증 코드를 입력하세요.");
+      if (!agentLogin.submitCode(code)) throw new HttpError(409, "진행 중인 로그인이 없습니다. [브라우저로 로그인]을 먼저 누르세요.");
+      return send(res, 200, { ok: true });
     }
     if (path === "/api/gemini-key") {
       if (typeof b.apiKey !== "string") throw new HttpError(400, "apiKey 문자열이 필요합니다.");

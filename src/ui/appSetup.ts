@@ -199,7 +199,7 @@ var AGENTS = [
 function agentTitle(a) { return a === "codex" ? "Codex" : a === "gemini" ? "Gemini API" : "Claude Code"; }
 
 function wizInit() {
-  return { pre: "intro", agent: "claude", geminiKey: "", geminiSaving: false, claude: null, claudeChecking: false, claudeSkipped: false, step: 1, university: "", sugUni: null, keywords: [], kwIn: "", folders: [], pathIn: "", planScale: 1, output: "", outputAuto: true,
+  return { pre: "intro", agent: "claude", geminiKey: "", geminiSaving: false, loginCode: "", loginCodeBusy: false, claude: null, claudeChecking: false, claudeSkipped: false, step: 1, university: "", sugUni: null, keywords: [], kwIn: "", folders: [], pathIn: "", planScale: 1, output: "", outputAuto: true,
     errs: [], busy: null, picking: null, pickMsg: null, saved: false, savedOut: "", checks: null, checking: false };
 }
 function enterSetup() {
@@ -264,6 +264,20 @@ function saveGeminiKeyWiz() {
     checkClaude();
   }, function () { if (W) { W.geminiSaving = false; netErr(); renderSetup(); } });
 }
+function submitLoginCodeWiz() {
+  if (!W || W.loginCodeBusy) return;
+  var code = String(W.loginCode || "").trim();
+  if (!code) { toast("브라우저에 표시된 인증 코드를 붙여넣으세요", "err"); return; }
+  W.loginCodeBusy = true; renderSetup();
+  api("POST", "/api/claude-login/code", { code: code }).then(function (r) {
+    if (!W) return;
+    W.loginCodeBusy = false;
+    if (!r.ok) { toast(errMsg(r), "err"); renderSetup(); return; }
+    W.loginCode = "";
+    toast("인증 코드를 전달했습니다 — 완료를 기다리는 중…");
+    renderSetup();
+  }, function () { if (W) { W.loginCodeBusy = false; netErr(); renderSetup(); } });
+}
 function startClaudeLoginWiz() {
   if (!W || (W.claudeLogin && W.claudeLogin.running)) return;
   var ag = W.agent || "claude";
@@ -325,7 +339,7 @@ function claudeView() {
       el("span", { class: "chk-m", "aria-hidden": "true", text: ok === null ? "…" : ok ? "✔" : "✘" }),
       el("span", { class: "chk-l", text: label }), detail ? el("span", { class: "chk-f", text: detail }) : null]);
   };
-  if (chk) out.push(el("p", { class: "waiting", role: "status" }, [el("span", { class: "spin", "aria-hidden": "true" }), "확인 중 · " + name + " 연결을 확인합니다(최대 1분)"]));
+  if (chk) out.push(el("p", { class: "waiting", role: "status" }, [el("span", { class: "spin", "aria-hidden": "true" }), "확인 중 · " + name + " 연결을 확인합니다 (첫 실행 시 내장 도구 준비에 1~2분 걸릴 수 있습니다)"]));
   if (c) {
     var inst = !!c.installed, okA = !!(c.agent && c.agent.ok);
     out.push(el("ul", { class: "checks" }, [
@@ -357,6 +371,13 @@ function claudeView() {
               text: lg && lg.running ? "브라우저 로그인 대기 중…" : "브라우저로 " + name + " 로그인" }),
             lg && lg.url ? el("a", { href: lg.url, target: "_blank", rel: "noopener noreferrer", class: "btn", text: "로그인 창이 안 뜨면 직접 열기" }) : null
           ]),
+          lg && lg.running && ag === "claude" ? el("div", { style: "margin-top:8px" }, [
+            el("p", { class: "lead small", style: "margin:0 0 6px", text: "브라우저에서 로그인 후 인증 코드가 화면에 표시되면 아래에 붙여넣고 [코드 전송]을 누르세요 (자동 완료되면 입력 없이 넘어갑니다)." }),
+            el("div", { class: "inline" }, [
+              inp("w:logincode", W.loginCode, function (v) { W.loginCode = v; }, { placeholder: "인증 코드 붙여넣기", "aria-label": "Claude 인증 코드", onkeydown: onEnter(submitLoginCodeWiz) }),
+              el("button", { type: "button", class: "btn sm", "data-k": "w:logincodesend", disabled: W.loginCodeBusy, onclick: submitLoginCodeWiz, text: W.loginCodeBusy ? "전송 중…" : "코드 전송" })
+            ])
+          ]) : null,
           lg && lg.error ? el("p", { class: "err", style: "margin:4px 0", text: lg.error }) : null,
           el("details", { style: "margin-top:8px" }, [
             el("summary", { class: "muted small", style: "cursor:pointer", text: "직접 CLI를 설치하거나 터미널에서 로그인하려면" }),
