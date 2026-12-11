@@ -25,13 +25,15 @@ export function parseDotEnv(content: string): Record<string, string> {
 
 /**
  * Load .env values into target env without overwriting existing keys.
- * Skips automatic loading under Vitest unless MP_ENV_FILE is explicitly passed.
+ * Skips automatic loading under node --test unless MP_ENV_FILE is explicitly passed.
  */
 export function loadDotEnv(
   envPath?: string,
   target: Record<string, string | undefined> = process.env,
 ): Record<string, string> {
-  if (!envPath && (process.env.VITEST || target.VITEST) && !target.MP_ENV_FILE && !process.env.MP_ENV_FILE) return {};
+  if (!envPath && (process.env.NODE_TEST_CONTEXT || target.NODE_TEST_CONTEXT) && !target.MP_ENV_FILE && !process.env.MP_ENV_FILE) {
+    return {};
+  }
   const cwdEnv = resolve(process.cwd(), ".env");
   const file = envPath ?? target.MP_ENV_FILE ?? (existsSync(cwdEnv) ? cwdEnv : PKG_ENV);
   try {

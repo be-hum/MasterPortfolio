@@ -1,24 +1,25 @@
-import { z } from "zod";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { loadDotEnv } from "./env.js";
 import { decryptMasterRecord, encryptMasterRecord, isEncryptedEnvelope } from "./crypto.js";
 
 export const USER_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+export const DEFAULT_API_BASE_URL = "https://ivx2mwfoej.execute-api.us-east-1.amazonaws.com";
 
 export function isValidUserId(userId: string): boolean {
   return !userId.includes("..") && USER_ID_PATTERN.test(userId);
 }
 
-export const CloudConfigSchema = z.object({
-  apiBaseUrl: z.string().url().transform((s) => s.replace(/\/+$/, "")),
-  apiKey: z.string().min(1),
-  bucket: z.string().min(1).optional(),
-  userId: z.string().refine(isValidUserId, "Invalid MP_USER_ID (1-64 chars of [a-zA-Z0-9._-], no '..')"),
-  region: z.string().min(1).default("us-east-1"),
-  autoSync: z.boolean().default(true),
-  encryptionKey: z.string().min(1).optional(),
-});
-
-export type CloudConfig = z.infer<typeof CloudConfigSchema>;
+export type CloudConfig = {
+  apiBaseUrl: string;
+  apiKey?: string;
+  bucket?: string;
+  userId: string;
+  region: string;
+  encryptionKey?: string;
+};
 
 export type PresignedResponse = {
   url: string;
@@ -30,25 +31,90 @@ export type PresignedResponse = {
 
 export type FetchLike = typeof fetch;
 
-/** Resolve cloud configuration from environment variables (and optional .env). Returns null if unconfigured. */
+function cloudStorePath(env: Record<string, string | undefined> = process.env): string {
+  if (env.MP_CLOUD_FILE?.trim()) return env.MP_CLOUD_FILE.trim();
+  const home = env.MP_HOME_DIR?.trim() || join(homedir(), ".masterportfolio");
+  return join(home, "cloud.json");
+}
+
+/** Load or generate a persistent per-PC anonymous user_id in ~/.masterportfolio/cloud.json. */
+export function resolveOrCreateAnonymousUserId(env: Record<string, string | undefined> = process.env): {
+  userId: string;
+  apiBaseUrl?: string;
+  apiKey?: string;
+  encryptionKey?: string;
+} {
+  const file = cloudStorePath(env);
+  let data: Record<string, unknown> = {};
+  if (existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore corrupt store and regenerate userId
+    }
+  }
+  const existingId = typeof data.userId === "string" && isValidUserId(data.userId) ? data.userId : null;
+  const userId = existingId ?? `u-${randomBytes(8).toString("hex")}`;
+  if (!existingId) {
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, JSON.stringify({
+        enabled: typeof data.enabled === "boolean" ? data.enabled : false,
+        apiBaseUrl: typeof data.apiBaseUrl === "string" ? data.apiBaseUrl : DEFAULT_API_BASE_URL,
+        userId,
+        apiKey: typeof data.apiKey === "string" ? data.apiKey : "",
+        encryptionKey: typeof data.encryptionKey === "string" ? data.encryptionKey : "",
+      }, null, 2) + "\n", { mode: 0o600 });
+    } catch {
+      // Non-fatal if home dir is read-only
+    }
+  }
+  return {
+    userId,
+    apiBaseUrl: typeof data.apiBaseUrl === "string" && data.apiBaseUrl.trim() ? data.apiBaseUrl.trim() : undefined,
+    apiKey: typeof data.apiKey === "string" && data.apiKey.trim() ? data.apiKey.trim() : undefined,
+    encryptionKey: typeof data.encryptionKey === "string" && data.encryptionKey.trim() ? data.encryptionKey.trim() : undefined,
+  };
+}
+
+/**
+ * Resolve S3 sync configuration from env/.env or anonymous defaults.
+ * Requires no AWS account or login when using the default public endpoint.
+ */
 export function resolveCloudConfig(
   env: Record<string, string | undefined> = process.env,
   envPath?: string,
-): CloudConfig | null {
+): CloudConfig {
   loadDotEnv(envPath, env);
-  const apiBaseUrl = env.MP_API_BASE_URL?.trim();
-  const apiKey = env.MP_API_KEY?.trim();
-  const userId = env.MP_USER_ID?.trim();
-  if (!apiBaseUrl || !apiKey || !userId) return null;
-  return CloudConfigSchema.parse({
-    apiBaseUrl,
+  const stored = resolveOrCreateAnonymousUserId(env);
+  const rawUrl = (env.MP_API_BASE_URL?.trim() || stored.apiBaseUrl || DEFAULT_API_BASE_URL);
+  const apiKey = env.MP_API_KEY?.trim() || stored.apiKey || undefined;
+  const userId = (env.MP_USER_ID?.trim() || stored.userId);
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new Error("유효하지 않은 MP_API_BASE_URL입니다.");
+  }
+  if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+    throw new Error("MP_API_BASE_URL은 http 또는 https URL이어야 합니다.");
+  }
+  if (!isValidUserId(userId)) {
+    throw new Error("Invalid MP_USER_ID (1-64 chars of [a-zA-Z0-9._-], no '..')");
+  }
+
+  return {
+    apiBaseUrl: rawUrl.replace(/\/+$/, ""),
     apiKey,
     bucket: env.MP_S3_BUCKET?.trim() || undefined,
     userId,
     region: env.AWS_REGION?.trim() || "us-east-1",
-    autoSync: env.MP_CLOUD_AUTO_SYNC !== "0",
-    encryptionKey: env.MP_ENCRYPTION_KEY?.trim() || undefined,
-  });
+    encryptionKey: env.MP_ENCRYPTION_KEY?.trim() || stored.encryptionKey || undefined,
+  };
 }
 
 function resolveUser(cfg: CloudConfig, userId?: string): string {
@@ -63,12 +129,11 @@ async function postApi<T>(
   payload: unknown,
   fetchFn: FetchLike = fetch,
 ): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (cfg.apiKey) headers["x-api-key"] = cfg.apiKey;
   const res = await fetchFn(`${cfg.apiBaseUrl}${path}`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": cfg.apiKey,
-    },
+    headers,
     body: JSON.stringify(payload),
   });
   const text = await res.text();

@@ -14,7 +14,7 @@ import { buildUiState, loadFileTitles } from "./model.js";
 import { suggestFolders, defaultOutputDir } from "../setup/folders.js";
 import { createSetupConfig, normalizeFolderInput, validateSetup, SetupError } from "../setup/config.js";
 import { pathKey } from "../core/paths.js";
-import { checkEnvironment, claudeVersion, ensureClaudeOnPath, probeAgent, type AgentProbe } from "../setup/check.js";
+import { checkEnvironment, claudeVersion, createClaudeLoginRunner, ensureClaudeOnPath, probeAgent, type AgentProbe, type ClaudeLoginStatus } from "../setup/check.js";
 import { pickFolder, PickUnavailable } from "../setup/pickFolder.js";
 import { expandUniversity } from "../discovery/universities.js";
 import { findDecisionKey, resetScopeDecisions, setScopeDecision } from "../discovery/scopeDecisions.js";
@@ -23,9 +23,20 @@ import { defaultConfig, loadConfig, saveConfig } from "../config/config.js";
 import { killTree, spawnGroupOptions } from "./killTree.js";
 import { APP_ID, tokenId } from "./runtime.js";
 import { refreshMaster, writeMasterFiles } from "../commands/master.js";
-import { downloadMasterRecord, isValidUserId, resolveCloudConfig, uploadMasterRecord, type FetchLike } from "../cloud/client.js";
-import { join } from "node:path";
 import { writeFileAtomic } from "../core/atomicWrite.js";
+import { join } from "node:path";
+import {
+  chatJdWithBedrock,
+  downloadMasterFromS3,
+  isValidUserId,
+  loadCloudAddon,
+  publicCloudAddonState,
+  saveCloudAddon,
+  uploadMasterToS3,
+  type ChatMessage,
+  type ChatMode,
+  type FetchLike,
+} from "../addon/cloud.js";
 import { CHAIN, PROGRESS_PREFIX, SUMMARY_PREFIX, chainProgress, etaSeconds, overallProgress, type ProgressEvent } from "../core/progress.js";
 
 export type SetupDeps = {
@@ -39,9 +50,12 @@ export type SetupDeps = {
   claudeVersion?: () => Promise<string | null>;
   /** 에이전트(Claude) 연결·로그인 확인 */
   probe?: (config: Awaited<ReturnType<typeof loadConfig>>) => Promise<AgentProbe>;
-  /** 클라우드 설정·fetch 테스트 주입 */
-  cloudConfig?: () => ReturnType<typeof resolveCloudConfig>;
-  cloudFetch?: FetchLike;
+  /** 선택 클라우드/JD 챗봇 확장 모듈 테스트 주입 */
+  addonFile?: string;
+  addonFetch?: FetchLike;
+  /** Claude OAuth 브라우저 로그인 테스트 주입 */
+  claudeLogin?: () => Promise<ClaudeLoginStatus & { started: boolean }>;
+  claudeLoginStatus?: () => ClaudeLoginStatus;
 };
 export type FolderHint = { path: string; label: string; kind?: string };
 /** 화면을 열 때 알릴 폴더: 클라우드(OneDrive 등)·다른 드라이브·WSL. 이름 검색(느림)은 하지 않는다 */
@@ -106,9 +120,21 @@ const UiEdit = z.object({
   contribution: z.enum(CONTRIBUTIONS).nullable(), category: z.enum(CATEGORIES).nullable(),
   keywords: z.array(z.string()), outcome_keywords: z.array(z.string()), skills: z.array(z.string()), metrics: z.array(z.string()),
 }).partial().strict();
-const CloudSyncBody = z.object({
-  action: z.enum(["upload", "download"]),
-  userId: z.string().refine(isValidUserId, "유효하지 않은 userId입니다.").optional(),
+const AddonCloudPatch = z.object({
+  enabled: z.boolean(),
+  apiBaseUrl: z.string().min(1).max(500),
+  userId: z.string().refine(isValidUserId, "유효하지 않은 사용자 ID입니다 (영문·숫자·._-, 최대 64자, '..' 불가)."),
+  apiKey: z.string().max(500),
+  encryptionKey: z.string().max(500),
+  regenerateUserId: z.boolean(),
+}).partial().strict();
+const AddonSyncBody = z.object({ action: z.enum(["upload", "download"]) }).strict();
+const AddonChatBody = z.object({
+  jdText: z.string().max(100_000).optional(),
+  question: z.string().max(20_000).optional(),
+  messages: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().min(1).max(100_000) })).max(50).optional(),
+  mode: z.enum(["fast", "reasoning"]).optional(),
+  syncFirst: z.boolean().optional(),
 }).strict();
 
 class HttpError extends Error { constructor(public status: number, msg: string, public extra: Record<string, unknown> = {}) { super(msg); } }
@@ -170,6 +196,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
   let out: string | null = o.out;
   const sd = o.setupDeps ?? {};
   let picking = false;
+  const claudeLogin = createClaudeLoginRunner();
   const needSetup = () => new HttpError(409, "처음 설정이 필요합니다.");
   const cur = (): string => { if (out === null) throw needSetup(); return out; };
   let port = 0;
@@ -295,7 +322,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     }, o.masterDelayMs ?? 400);
   };
 
-  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/heartbeat"]);
+  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/claude-login", "/api/heartbeat"]);
   const busyErr = () => new HttpError(409, "작업 실행 중에는 수정할 수 없습니다. 끝난 뒤 다시 시도하세요.");
 
   async function settingsPost(b: Record<string, unknown>, dir: string) {
@@ -366,6 +393,9 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       if (agent.ok) probeCache = Promise.resolve(agent);
       return send(res, 200, { ok: true, installed: version, agent });
     }
+    if (path === "/api/claude-login" && method === "GET") {
+      return send(res, 200, { ok: true, ...(sd.claudeLoginStatus ? sd.claudeLoginStatus() : claudeLogin.status()) });
+    }
     if (path === "/api/agent-status" && method === "GET") {
       const dir = cur();
       const refresh = new URL(req.url ?? "/", "http://localhost").searchParams.get("refresh") === "1";
@@ -376,11 +406,8 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       }
       return send(res, 200, { ok: true, agent: await probeCache });
     }
-    if (path === "/api/cloud/status" && method === "GET") {
-      const cfg = (sd.cloudConfig ?? resolveCloudConfig)();
-      return send(res, 200, cfg
-        ? { ok: true, configured: true, userId: cfg.userId, bucket: cfg.bucket ?? null, region: cfg.region }
-        : { ok: true, configured: false, userId: null, bucket: null, region: null });
+    if (path === "/api/addon/cloud" && method === "GET") {
+      return send(res, 200, { ok: true, ...publicCloudAddonState(loadCloudAddon(sd.addonFile)) });
     }
     if (path === "/api/settings" && method === "GET") {
       const dir = cur();
@@ -392,6 +419,10 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     }
     if (method !== "POST") throw new HttpError(404, "없는 경로입니다.");
     const b = obj(await readBody(req));
+    if (path === "/api/claude-login") {
+      const r = await (sd.claudeLogin ? sd.claudeLogin() : claudeLogin.start());
+      return send(res, 200, { ok: true, ...r });
+    }
     if (path === "/api/check") {
       const skipAgent = b.skipAgent === true;
       return send(res, 200, { ok: true, items: await (sd.check ?? checkEnvironment)(out, { skipAgent }) });
@@ -489,22 +520,63 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       job.stopped = true; killTree(job.child);
       return send(res, 200, { ok: true, job: jobState() });
     }
-    if (path === "/api/cloud/sync") return serial(async () => {
+    if (path === "/api/addon/cloud") return serial(async () => {
+      if (job?.running) throw busyErr();
+      const parsed = AddonCloudPatch.safeParse(b);
+      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? "클라우드 설정 값이 올바르지 않습니다.");
+      try {
+        const next = saveCloudAddon(parsed.data, sd.addonFile);
+        return send(res, 200, { ok: true, ...publicCloudAddonState(next) });
+      } catch (e) {
+        throw new HttpError(400, e instanceof Error ? e.message : String(e));
+      }
+    });
+    if (path === "/api/addon/s3-sync") return serial(async () => {
       const dir = cur();
       if (job?.running) throw busyErr();
-      const parsed = CloudSyncBody.safeParse(b);
-      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? "요청 형식이 올바르지 않습니다.");
-      const cfg = (sd.cloudConfig ?? resolveCloudConfig)();
-      if (!cfg) throw new HttpError(400, ".env 클라우드 설정(MP_API_BASE_URL, MP_API_KEY, MP_USER_ID)이 없습니다.");
+      const cfg = loadCloudAddon(sd.addonFile);
+      if (!cfg.enabled) throw new HttpError(409, "클라우드 · JD 챗봇 기능이 꺼져 있습니다. 설정에서 먼저 켜세요.");
+      const parsed = AddonSyncBody.safeParse(b);
+      if (!parsed.success) throw new HttpError(400, "action은 upload 또는 download여야 합니다.");
       if (parsed.data.action === "upload") {
         const { count, jsonPath } = await writeMasterFiles(dir);
         const raw = await readFile(jsonPath, "utf8");
-        const up = await uploadMasterRecord(cfg, raw, parsed.data.userId, sd.cloudFetch);
+        const up = await uploadMasterToS3(cfg, raw, sd.addonFetch);
         return send(res, 200, { ok: true, action: "upload", count, ...up });
       }
-      const dl = await downloadMasterRecord(cfg, parsed.data.userId, sd.cloudFetch);
+      const dl = await downloadMasterFromS3(cfg, sd.addonFetch);
       await writeFileAtomic(join(dir, "master-record.json"), dl.raw.endsWith("\n") ? dl.raw : `${dl.raw}\n`);
       return send(res, 200, { ok: true, action: "download", bucket: dl.bucket, key: dl.key, bytes: Buffer.byteLength(dl.raw, "utf8"), data: dl.data });
+    });
+    if (path === "/api/addon/jd-chat") return serial(async () => {
+      const dir = cur();
+      if (job?.running) throw busyErr();
+      const cfg = loadCloudAddon(sd.addonFile);
+      if (!cfg.enabled) throw new HttpError(409, "클라우드 · JD 챗봇 기능이 꺼져 있습니다. 설정에서 먼저 켜세요.");
+      const parsed = AddonChatBody.safeParse(b);
+      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? "요청 형식이 올바르지 않습니다.");
+      const d = parsed.data;
+      if (!d.jdText?.trim() && !d.question?.trim() && (!d.messages || !d.messages.length)) {
+        throw new HttpError(400, "채용 공고(JD) 또는 질문을 입력하세요.");
+      }
+      try {
+        let syncedKey: string | null = null;
+        if (d.syncFirst) {
+          const { jsonPath } = await writeMasterFiles(dir);
+          const raw = await readFile(jsonPath, "utf8");
+          const up = await uploadMasterToS3(cfg, raw, sd.addonFetch);
+          syncedKey = up.key;
+        }
+        const reply = await chatJdWithBedrock(cfg, {
+          jdText: d.jdText,
+          question: d.question,
+          messages: d.messages as ChatMessage[] | undefined,
+          mode: d.mode as ChatMode | undefined,
+        }, sd.addonFetch);
+        return send(res, 200, { ok: true, syncedKey, userId: cfg.userId, ...reply });
+      } catch (e) {
+        throw new HttpError(502, e instanceof Error ? e.message : String(e));
+      }
     });
     // 작업(자식 프로세스)이 카드를 쓰는 동안에는 UI 쓰기를 막는다(서로의 저장이 편집으로 오인되지 않게)
     // 카드를 바꾸는 쓰기 뒤에는 master.md·master.html을 곧 다시 만든다(화면에서 채택해도 master가 늘 최신)
@@ -649,6 +721,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     loginUrl: () => `http://127.0.0.1:${port}/?c=${mintCode()}`, port,
     close: () => new Promise<void>((ok) => {
       if (idleTimer) clearInterval(idleTimer);
+      claudeLogin.stop();
       if (job?.child) killTree(job.child);
       if (masterTimer) clearTimeout(masterTimer);
       server.close(() => ok());

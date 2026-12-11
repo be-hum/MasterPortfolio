@@ -54,10 +54,6 @@ export async function runChatbotCli(opts: CliRunOptions = {}): Promise<number> {
   }
 
   const cfg = resolveChatbotConfig(opts.env);
-  if (!cfg) {
-    console.error("설정이 없습니다. `.env`에 MP_API_BASE_URL, MP_API_KEY, MP_USER_ID를 설정하세요 (.env.example 참고).");
-    return 2;
-  }
 
   const mode: ChatMode = opts.mode === "reasoning" ? "reasoning" : "fast";
   if (opts.mode && opts.mode !== "fast" && opts.mode !== "reasoning") {

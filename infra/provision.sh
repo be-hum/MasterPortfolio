@@ -3,14 +3,15 @@ set -euo pipefail
 
 # Provisioning reference script for MasterPortfolio AWS Serverless Backend.
 # Usage:
-#   AWS_REGION=us-east-1 BUCKET_NAME=... PRESIGN_ROLE_ARN=... CHAT_ROLE_ARN=... API_AUTH_TOKEN=... ./aws/provision.sh
+#   AWS_REGION=us-east-1 BUCKET_NAME=... PRESIGN_ROLE_ARN=... CHAT_ROLE_ARN=... ./infra/provision.sh
+#   (Optional: set API_AUTH_TOKEN=... and ALLOWED_USER_IDS=... to restrict access; leave empty for login-less public mode)
 
 REGION="${AWS_REGION:-us-east-1}"
 PREFIX="${PREFIX:-kmu-proj-03-acp-master-record}"
 BUCKET="${BUCKET_NAME:?Set BUCKET_NAME}"
 PRESIGN_ROLE_ARN="${PRESIGN_ROLE_ARN:?Set PRESIGN_ROLE_ARN}"
 CHAT_ROLE_ARN="${CHAT_ROLE_ARN:?Set CHAT_ROLE_ARN}"
-API_AUTH_TOKEN="${API_AUTH_TOKEN:?Set API_AUTH_TOKEN}"
+API_AUTH_TOKEN="${API_AUTH_TOKEN:-}"
 BEDROCK_MODEL_ID="${BEDROCK_MODEL_ID:-us.amazon.nova-lite-v1:0}"
 BEDROCK_REASONING_MODEL_ID="${BEDROCK_REASONING_MODEL_ID:-us.anthropic.claude-sonnet-4-6}"
 

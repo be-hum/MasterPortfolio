@@ -145,6 +145,6 @@ describe("setup & settings logic (11.6)", () => {
 
   it("routeOf: hash → view; anchors fall back to the experience list", () => {
     expect(["", "#", "#/"].map(L.routeOf)).toEqual(["home", "home", "home"]);
-    expect(["#/exp", "#/master", "#/help", "#/exp?x", "#프로젝트", "#/nope"].map(L.routeOf)).toEqual(["exp", "master", "help", "exp", "exp", "exp"]);
+    expect(["#/exp", "#/master", "#/chat", "#/help", "#/exp?x", "#프로젝트", "#/nope"].map(L.routeOf)).toEqual(["exp", "master", "chat", "help", "exp", "exp", "exp"]);
   });
 });

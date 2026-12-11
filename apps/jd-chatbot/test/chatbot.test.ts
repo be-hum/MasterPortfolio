@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isValidUserId, loadDotEnv, parseDotEnv, resolveChatbotConfig, type ChatbotConfig } from "../src/config.js";
+import { DEFAULT_API_BASE_URL, isValidUserId, loadDotEnv, parseDotEnv, resolveChatbotConfig, type ChatbotConfig } from "../src/config.js";
 import { chatWithJdBot } from "../src/client.js";
 import { startChatServer } from "../src/server.js";
 import { runChatbotCli } from "../src/cli.js";
@@ -16,10 +16,11 @@ const CFG: ChatbotConfig = {
 };
 
 describe("jd-chatbot standalone app", () => {
-  it("parses .env and validates user_id and URL", () => {
+  it("parses .env, auto-generates anonymous user_id without .env, and validates URL", () => {
     const dir = mkdtempSync(join(tmpdir(), "jd-chat-"));
     try {
       const envFile = join(dir, ".env");
+      const cloudFile = join(dir, "cloud.json");
       writeFileSync(envFile, 'MP_API_BASE_URL=https://api.example.com/\nMP_API_KEY="k1"\nMP_USER_ID=alice\n');
       assert.deepEqual(parseDotEnv("A=1\n#B=2\nC='v'"), { A: "1", C: "v" });
 
@@ -30,16 +31,24 @@ describe("jd-chatbot standalone app", () => {
 
       assert.equal(isValidUserId("kmu-proj-03"), true);
       assert.equal(isValidUserId("../evil"), false);
-      assert.equal(resolveChatbotConfig({}), null);
-      assert.throws(() => resolveChatbotConfig({ MP_API_BASE_URL: "ftp://bad", MP_API_KEY: "k", MP_USER_ID: "u1" }));
+
+      const anonCfg = resolveChatbotConfig({ MP_CLOUD_FILE: cloudFile });
+      assert.equal(anonCfg.apiBaseUrl, DEFAULT_API_BASE_URL);
+      assert.equal(anonCfg.apiKey, undefined);
+      assert.match(anonCfg.userId, /^u-[0-9a-f]{16}$/);
+      assert.equal(resolveChatbotConfig({ MP_CLOUD_FILE: cloudFile }).userId, anonCfg.userId);
+
+      assert.throws(() => resolveChatbotConfig({ MP_CLOUD_FILE: cloudFile, MP_API_BASE_URL: "ftp://bad", MP_USER_ID: "u1" }));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("runs multi-turn CLI chat loop and forwards history", async () => {
+  it("runs multi-turn CLI chat loop without apiKey and forwards history", async () => {
     const payloads: unknown[] = [];
+    const seenHeaders: Array<Record<string, string> | undefined> = [];
     const mockFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenHeaders.push(init?.headers as Record<string, string>);
       const body = JSON.parse(String(init?.body));
       payloads.push(body);
       return new Response(JSON.stringify({
@@ -51,15 +60,21 @@ describe("jd-chatbot standalone app", () => {
       }), { status: 200 });
     }) as typeof fetch;
 
-    const answers = ["클라우드 백엔드 JD", "면접 질문 1번 답안 작성해 줘", "/q"];
-    const code = await runChatbotCli({
-      env: { MP_API_BASE_URL: CFG.apiBaseUrl, MP_API_KEY: CFG.apiKey, MP_USER_ID: CFG.userId },
-      fetchFn: mockFetch,
-      askLine: async () => answers.shift() ?? null,
-    });
-    assert.equal(code, 0);
-    assert.equal(payloads.length, 2);
-    assert.equal((payloads[1] as { messages: unknown[] }).messages.length, 2);
+    const dir = mkdtempSync(join(tmpdir(), "jd-chat-cli-"));
+    try {
+      const answers = ["클라우드 백엔드 JD", "면접 질문 1번 답안 작성해 줘", "/q"];
+      const code = await runChatbotCli({
+        env: { MP_CLOUD_FILE: join(dir, "cloud.json"), MP_API_BASE_URL: CFG.apiBaseUrl },
+        fetchFn: mockFetch,
+        askLine: async () => answers.shift() ?? null,
+      });
+      assert.equal(code, 0);
+      assert.equal(payloads.length, 2);
+      assert.equal(seenHeaders[0]?.["x-api-key"], undefined);
+      assert.equal((payloads[1] as { messages: unknown[] }).messages.length, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("enforces token auth, input validation, and hides apiKey in standalone web UI server", async () => {
@@ -80,7 +95,7 @@ describe("jd-chatbot standalone app", () => {
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json() as Record<string, unknown>;
       assert.equal(statusJson.configured, true);
-      assert.equal(JSON.stringify(statusJson).includes(CFG.apiKey), false);
+      assert.equal(JSON.stringify(statusJson).includes(CFG.apiKey!), false);
 
       const badRes = await fetch(`${srv.url}/api/chat`, {
         method: "POST",

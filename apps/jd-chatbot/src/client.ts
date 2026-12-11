@@ -35,12 +35,11 @@ export async function chatWithJdBot(
   if (!isValidUserId(targetUser)) {
     throw new Error("유효하지 않은 user_id입니다 (영문·숫자·._-, 최대 64자, '..' 불가).");
   }
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (cfg.apiKey) headers["x-api-key"] = cfg.apiKey;
   const res = await fetchFn(`${cfg.apiBaseUrl}/chat/jd`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": cfg.apiKey,
-    },
+    headers,
     body: JSON.stringify({
       user_id: targetUser,
       jd_text: params.jdText,

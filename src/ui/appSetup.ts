@@ -239,8 +239,35 @@ function checkClaude() {
     if (!W) return;
     W.claudeChecking = false;
     W.claude = r.ok ? r.json : { installed: null, agent: { ok: false, kind: "error", label: errMsg(r) } };
+    if (W.claude && W.claude.agent && W.claude.agent.ok) W.claudeLogin = null;
     renderSetup();
   }, function () { if (W) { W.claudeChecking = false; netErr(); renderSetup(); } });
+}
+function startClaudeLoginWiz() {
+  if (!W || (W.claudeLogin && W.claudeLogin.running)) return;
+  W.claudeLogin = { running: true, url: null, error: null };
+  renderSetup();
+  api("POST", "/api/claude-login", {}).then(function (r) {
+    if (!W) return;
+    if (!r.ok) { W.claudeLogin = { running: false, url: null, error: errMsg(r) }; renderSetup(); return; }
+    W.claudeLogin = r.json;
+    renderSetup();
+    if (r.json && r.json.running) pollClaudeLoginWiz();
+    else if (r.json && r.json.code === 0) checkClaude();
+  }, function () { if (W) { W.claudeLogin = null; netErr(); renderSetup(); } });
+}
+function pollClaudeLoginWiz() {
+  setTimeout(function () {
+    if (!W || !W.claudeLogin || !W.claudeLogin.running) return;
+    api("GET", "/api/claude-login").then(function (r) {
+      if (!W) return;
+      if (!r.ok) { W.claudeLogin = null; renderSetup(); return; }
+      W.claudeLogin = r.json;
+      renderSetup();
+      if (r.json && r.json.running) pollClaudeLoginWiz();
+      else if (r.json && r.json.code === 0) { toast("Claude 로그인 완료 — 연결을 확인합니다"); checkClaude(); }
+    }, function () { if (W) { W.claudeLogin = null; renderSetup(); } });
+  }, 1500);
 }
 var OS_WIN = /Windows/i.test(navigator.userAgent), OS_MAC = /Mac OS X|Macintosh/i.test(navigator.userAgent);
 function introView() {
@@ -281,12 +308,20 @@ function claudeView() {
       el("pre", { class: "cmd", text: OS_WIN ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash" }),
       el("p", { class: "lead small", text: "Node.js가 있으면 npm install -g @anthropic-ai/claude-code 로도 설치할 수 있습니다. 설치 후 [다시 확인]을 누르세요." })
     ]));
-    else if (!okA) out.push(el("div", { class: "howto" }, [
-      el("h2", { text: "로그인하기" }),
-      el("p", { text: (OS_WIN ? "명령 프롬프트나 PowerShell" : "터미널") + "을 열고 claude 를 실행하면 브라우저에서 로그인 창이 열립니다. Claude Pro·Max 계정으로 로그인한 뒤 터미널 창은 닫아도 됩니다." }),
-      el("pre", { class: "cmd", text: "claude" }),
-      el("p", { class: "lead small", text: "로그인을 마쳤으면 [다시 확인]을 누르세요." })
-    ]));
+    else if (!okA) {
+      var lg = W.claudeLogin;
+      out.push(el("div", { class: "howto" }, [
+        el("h2", { text: "로그인하기" }),
+        el("p", { text: "아래 버튼을 누르면 브라우저에서 Claude 로그인 창이 열립니다. 로그인을 마치면 자동으로 연결을 확인합니다." }),
+        el("div", { class: "inline", style: "margin:8px 0" }, [
+          el("button", { type: "button", class: "btn primary", "data-k": "w:claudelogin", disabled: !!(lg && lg.running) || chk, onclick: startClaudeLoginWiz,
+            text: lg && lg.running ? "브라우저 로그인 대기 중…" : "브라우저로 Claude 로그인" }),
+          lg && lg.url ? el("a", { href: lg.url, target: "_blank", rel: "noopener noreferrer", class: "btn", text: "로그인 창이 안 뜨면 직접 열기" }) : null
+        ]),
+        lg && lg.error ? el("p", { class: "err", style: "margin:4px 0", text: lg.error }) : null,
+        el("p", { class: "lead small", text: "직접 실행하려면 " + (OS_WIN ? "명령 프롬프트나 PowerShell" : "터미널") + "에서 claude auth login 을 실행한 뒤 [다시 확인]을 누르세요." })
+      ]));
+    }
     else out.push(el("p", { class: "lead", text: "준비됐습니다. [다음]을 누르세요." }));
   }
   return out;
@@ -560,11 +595,13 @@ function formOf(j) { return { scanFolders: j.scanFolders.slice(), planScale: j.p
 function openSettings() {
   if (S.settings) return;
   ST = { data: null, err: null, form: null, base: null, pct: "", pathIn: "", sugg: null, suggBusy: false, scopeQ: "", confirm: null,
-    checks: null, checking: false, saving: false, errs: [], picking: null, pickMsg: null, leave: false };
+    checks: null, checking: false, saving: false, errs: [], picking: null, pickMsg: null, leave: false,
+    cloudUrl: "", cloudUser: "", cloudApiKey: "", cloudEncKey: "", cloudSaving: false };
   S.settings = true; closeMenu();
   $("app").inert = true; $("topnav").inert = true; $("settings").hidden = false;
   renderSettings();
   fetchSettings(true, true);
+  fetchCloudStatus();
 }
 function fetchSettings(resetForm, focus) {
   return api("GET", "/api/settings").then(function (r) {
@@ -666,7 +703,7 @@ function renderSettings() {
         : [el("p", { class: "muted", text: "불러오는 중…" })]));
       return;
     }
-    [setQuestions(), setFolders(), setPlan(), setKeywords(), setScope(), setOutput(), setCheck()].forEach(function (c) { if (c) inner.appendChild(c); });
+    [setQuestions(), setFolders(), setPlan(), setKeywords(), setScope(), setCloud(), setOutput(), setCheck()].forEach(function (c) { if (c) inner.appendChild(c); });
     if (ST.focusQ) { ST.focusQ = false; setTimeout(function () { var h = $("set-h-q"); if (h) { h.scrollIntoView({ block: "start" }); var b = document.querySelector('[data-k^="set:qa:"]'); if (b) b.focus({ preventScroll: true }); } }, 0); }
   });
 }
@@ -803,6 +840,64 @@ function setScope() {
     kids.push(box);
   }
   return card("set-h-s", "폴더 범위 판단", "스캔할 때 폴더마다 포함·제외를 정해 둔 기록입니다. 초기화하면 그 경로와 하위 판단이 지워지고 다음 스캔에서 다시 판단합니다.", kids);
+}
+function setCloud() {
+  var c = S.cloud;
+  if (!c) return card("set-h-cloud", "클라우드 동기화 · AI JD 챗봇 (선택)", "AWS 계정이나 로그인 없이 사용할 수 있는 선택 확장 기능입니다.", [
+    el("p", { class: "lead small", style: "margin:0", text: "상태를 불러오는 중…" })
+  ]);
+  if (!ST.cloudUrl && c.apiBaseUrl) ST.cloudUrl = c.apiBaseUrl;
+  if (!ST.cloudUser && c.userId) ST.cloudUser = c.userId;
+  var saveAddon = function (patch, msg) {
+    if (!ST || ST.cloudSaving || busy()) return;
+    ST.cloudSaving = true; renderSettings();
+    updateCloudAddon(patch, function (ok) {
+      if (!ST) return;
+      ST.cloudSaving = false;
+      if (ok && S.cloud) {
+        ST.cloudUrl = S.cloud.apiBaseUrl || "";
+        ST.cloudUser = S.cloud.userId || "";
+        ST.cloudApiKey = "";
+        ST.cloudEncKey = "";
+        if (msg) toast(msg);
+      }
+      renderSettings();
+    });
+  };
+  return card("set-h-cloud", "클라우드 동기화 · AI JD 챗봇 (선택)",
+    "로그인이나 AWS 계정 없이 기본 서버를 통해 S3 백업 및 Bedrock JD 챗봇을 켤 수 있습니다. 꺼 두면 100% 로컬에서만 동작합니다.",
+    [
+      el("label", { class: "ck", style: "margin-bottom:10px" }, [
+        el("input", { type: "checkbox", "data-k": "set:cloud:on", checked: !!c.enabled, disabled: ST.cloudSaving || busy(),
+          onchange: function (ev) { saveAddon({ enabled: ev.target.checked }, ev.target.checked ? "클라우드 · JD 챗봇 기능을 켰습니다" : "클라우드 · JD 챗봇 기능을 껐습니다"); } }),
+        el("span", { class: "ck-t" }, [
+          el("span", { class: "ck-l", text: c.enabled ? "켜짐 (마스터 S3 동기화 · JD 챗봇 활성화)" : "꺼짐 (100% 로컬 전용)" }),
+          el("span", { class: "ck-s", text: "켜면 PC별 자동 생성 익명 ID로 S3 경로(users/<id>/master-record.json)를 분리해 사용합니다." })
+        ])
+      ]),
+      el("div", { class: "inline", style: "margin-top:8px" }, [
+        el("span", { class: "muted small", text: "익명 사용자 ID:" }),
+        inp("set:cloud:user", ST.cloudUser, function (v) { ST.cloudUser = v; }, { style: "max-width:240px", "aria-label": "익명 사용자 ID" }),
+        el("button", { type: "button", class: "btn sm", "data-k": "set:cloud:regen", disabled: ST.cloudSaving || busy(),
+          onclick: function () { saveAddon({ regenerateUserId: true }, "새 익명 사용자 ID를 발급했습니다"); }, text: "새 ID 발급" })
+      ]),
+      el("details", { style: "margin-top:10px" }, [
+        el("summary", { class: "muted small", style: "cursor:pointer", text: "고급 연결 설정 (직접 배포한 API 주소·키 지정)" }),
+        el("div", { style: "margin-top:8px;display:grid;gap:8px" }, [
+          inp("set:cloud:url", ST.cloudUrl, function (v) { ST.cloudUrl = v; }, { placeholder: "API Gateway URL", "aria-label": "API Gateway URL" }),
+          inp("set:cloud:key", ST.cloudApiKey, function (v) { ST.cloudApiKey = v; }, { type: "password", placeholder: c.hasApiKey ? "API 키 설정됨 (비워 두면 유지)" : "선택 API 키 (비우면 인증 없이 호출)", "aria-label": "API 키" }),
+          inp("set:cloud:enc", ST.cloudEncKey, function (v) { ST.cloudEncKey = v; }, { type: "password", placeholder: c.hasEncryptionKey ? "AES 암호화 키 설정됨 (비워 두면 유지)" : "선택 AES-256 암호화 키", "aria-label": "암호화 키" }),
+          el("div", { class: "inline" }, [
+            el("button", { type: "button", class: "btn sm primary", "data-k": "set:cloud:save", disabled: ST.cloudSaving || busy(), onclick: function () {
+              var patch = { apiBaseUrl: ST.cloudUrl, userId: ST.cloudUser };
+              if (ST.cloudApiKey) patch.apiKey = ST.cloudApiKey;
+              if (ST.cloudEncKey) patch.encryptionKey = ST.cloudEncKey;
+              saveAddon(patch, "연결 설정을 저장했습니다");
+            }, text: "연결 설정 저장" })
+          ])
+        ])
+      ])
+    ]);
 }
 function setOutput() {
   return card("set-h-o", "결과 폴더", null, [el("p", { class: "mono", style: "margin:0", text: ST.data.output }),

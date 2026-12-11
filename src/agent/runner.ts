@@ -1,7 +1,7 @@
 import type { BudgetHooks, Stop } from "../analyzer/analyze.js";
 import type { Config } from "../core/schema.js";
 import { AcpBridge, AgentError } from "./bridge.js";
-import { agentForStage, modelForStage, type Stage } from "./agents.js";
+import { agentForStage, modelForStage, withLocalExecutable, type Stage } from "./agents.js";
 import { UsageMeter, formatResetsAt, pct } from "./budget.js";
 import { progress } from "../core/progress.js";
 
@@ -77,7 +77,11 @@ export function createStageRunner(config: Config, o: {
       if (meter.exceeded()) return { stopped: budgetStop() };
       progress.begin(stage);
       const t0 = Date.now();
-      const bridge = new AcpBridge(agentForStage(config, stage), { log });
+      let cfg = agentForStage(config, stage);
+      if (cfg.command === "npx" && !cfg.env?.CLAUDE_CODE_EXECUTABLE && !cfg.env?.CODEX_PATH) {
+        cfg = await withLocalExecutable(config.agent, cfg);
+      }
+      const bridge = new AcpBridge(cfg, { log });
       try {
         try { await bridge.start(); }
         catch (e) {

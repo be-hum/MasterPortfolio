@@ -123,6 +123,24 @@ describe("setup mode (11.6)", () => {
     expect(probes).toBe(1);
   });
 
+  it("claude-login (setup mode): starts OAuth login and exposes status", async () => {
+    let status = { running: false, url: null as string | null, code: null as number | null, error: null as string | null };
+    const { call } = await boot(null, {
+      claudeLogin: async () => {
+        status = { running: true, url: "https://claude.ai/oauth/test", code: null, error: null };
+        return { started: true, ...status };
+      },
+      claudeLoginStatus: () => status,
+    });
+    const post = await call("POST", "/api/claude-login", {});
+    expect(post.status).toBe(200);
+    expect(post.json).toMatchObject({ ok: true, started: true, running: true, url: "https://claude.ai/oauth/test" });
+    status = { running: false, url: "https://claude.ai/oauth/test", code: 0, error: null };
+    const get = await call("GET", "/api/claude-login");
+    expect(get.status).toBe(200);
+    expect(get.json).toMatchObject({ ok: true, running: false, code: 0 });
+  });
+
   it("check returns the injected result (null out in setup mode)", async () => {
     const items = [{ ok: true, label: "Node" }];
     let args: unknown[] = [];

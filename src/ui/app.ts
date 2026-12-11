@@ -322,6 +322,15 @@ details summary{cursor:pointer;font-size:12.5px;color:var(--ink-2)}
 .help th,.help td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 .help th{color:var(--ink-3);font-weight:700;font-size:12.5px}
 .help code,.cmdline{font:12.5px ui-monospace,"D2Coding",Consolas,monospace;background:var(--surface-2);border-radius:6px;padding:1px 6px}
+.chat{max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.chat-log{display:flex;flex-direction:column;gap:10px;min-height:240px;max-height:56vh;overflow:auto;padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+.cmsg{padding:12px 14px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.cmsg.user{align-self:flex-end;max-width:82%;background:var(--accent-soft);color:var(--accent-soft-ink)}
+.cmsg.assistant{align-self:stretch;background:var(--surface-2)}
+.cmsg-meta{margin-top:6px;font-size:11.5px;color:var(--ink-3)}
+.chat-form{display:flex;flex-direction:column;gap:8px;padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+.chat-form textarea,.chat-form select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.chat-form textarea{width:100%;min-height:84px;resize:vertical}
 
 /* 좁은 화면 */
 @media (max-width:820px){
@@ -404,7 +413,8 @@ var S = {
   view: "category", statuses: DEFAULT_STATUSES ? DEFAULT_STATUSES.slice() : null, contribs: [], q: "", todo: null,
   sel: null, open: null, order: [], activeG: null, checked: {}, skipped: {}, drafts: {},
   editing: false, form: null, form0: null, fileView: null, showLog: false, polling: false, menu: false,
-  cloud: null, cloudBusy: false,
+  cloud: null, cloudBusy: false, chatMsgs: [], chatMode: "fast", chatSync: true, chatBusy: false, chatJd: "", chatQ: "",
+  claudeLogin: null,
   route: LIVE ? null : "exp"
 };
 
@@ -1021,9 +1031,34 @@ function fetchAgent(refresh) {
   api("GET", "/api/agent-status" + (refresh ? "?refresh=1" : "")).then(function (r) {
     S.agentChecking = false;
     if (r.ok && r.json.agent) S.agent = r.json.agent;
+    if (S.agent && S.agent.ok) S.claudeLogin = null;
     renderHints();
     if (refresh && S.agent && S.agent.ok) toast("Claude Code 연결 확인됨");
   }, function () { S.agentChecking = false; renderHints(); });
+}
+function startClaudeLoginHint() {
+  if (S.claudeLogin && S.claudeLogin.running) return;
+  S.claudeLogin = { running: true, url: null, error: null };
+  renderHints();
+  api("POST", "/api/claude-login", {}).then(function (r) {
+    if (!r.ok) { S.claudeLogin = { running: false, url: null, error: errMsg(r) }; renderHints(); return; }
+    S.claudeLogin = r.json;
+    renderHints();
+    if (r.json && r.json.running) pollClaudeLoginHint();
+    else if (r.json && r.json.code === 0) fetchAgent(true);
+  }, function () { S.claudeLogin = null; netErr(); renderHints(); });
+}
+function pollClaudeLoginHint() {
+  setTimeout(function () {
+    if (!S.claudeLogin || !S.claudeLogin.running) return;
+    api("GET", "/api/claude-login").then(function (r) {
+      if (!r.ok) { S.claudeLogin = null; renderHints(); return; }
+      S.claudeLogin = r.json;
+      renderHints();
+      if (r.json && r.json.running) pollClaudeLoginHint();
+      else if (r.json && r.json.code === 0) { toast("Claude 로그인 완료 — 연결 확인 중"); fetchAgent(true); }
+    }, function () { S.claudeLogin = null; renderHints(); });
+  }, 1500);
 }
 /** add: 체크한 폴더는 추가, 나머지는 다시 묻지 않음. add=false: 모두 다시 묻지 않음 */
 function answerHints(add) {
@@ -1065,14 +1100,18 @@ function fillHints(H) {
   clear(H);
   var ag = S.agent && !S.agent.ok && !S.agentClosed ? S.agent : null;
   if (ag) {
-    var auth = ag.kind === "auth";
+    var auth = ag.kind === "auth", lg = S.claudeLogin;
     H.appendChild(el("p", {}, [
       el("strong", { text: auth ? "Claude Code 로그인이 필요합니다." : "Claude Code에 연결하지 못했습니다." }),
-      " " + (auth ? "새 터미널(명령 프롬프트)에서 claude 를 실행해 로그인한 뒤 [다시 확인]을 누르세요. 그전에는 스캔·묶기·반영이 멈춥니다."
+      " " + (auth ? (lg && lg.running ? "브라우저에서 로그인 창이 열렸습니다. 로그인을 마치면 자동으로 다시 확인합니다."
+        : lg && lg.error ? lg.error
+        : "[브라우저로 로그인]을 눌러 Claude 계정으로 로그인하세요. 로그인 전에는 스캔·묶기·반영이 멈춥니다.")
         : (ag.fix || "") + " — " + ag.label)
     ]));
     H.appendChild(el("div", { class: "hb-btns" }, [
-      el("button", { type: "button", class: "btn sm primary", "data-k": "agent:recheck", disabled: S.agentChecking, onclick: function () { fetchAgent(true); }, text: S.agentChecking ? "확인 중…" : "다시 확인" }),
+      auth ? el("button", { type: "button", class: "btn sm primary", "data-k": "agent:login", disabled: !!(lg && lg.running) || S.agentChecking, onclick: startClaudeLoginHint, text: lg && lg.running ? "로그인 대기 중…" : "브라우저로 로그인" }) : null,
+      auth && lg && lg.url ? el("a", { href: lg.url, target: "_blank", rel: "noopener noreferrer", class: "btn sm", text: "직접 열기" }) : null,
+      el("button", { type: "button", class: auth ? "btn sm" : "btn sm primary", "data-k": "agent:recheck", disabled: S.agentChecking, onclick: function () { fetchAgent(true); }, text: S.agentChecking ? "확인 중…" : "다시 확인" }),
       el("button", { type: "button", class: "btn sm ghost", "data-k": "agent:close", onclick: function () { S.agentClosed = true; renderHints(); }, text: "닫기" })
     ]));
   }
@@ -1269,7 +1308,7 @@ function route(first) {
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
-  document.title = ({ home: "홈", exp: "경험", master: "마스터", help: "도움말" })[r] + " · MasterPortfolio";
+  document.title = ({ home: "홈", exp: "경험", master: "마스터", chat: "JD 챗봇", help: "도움말" })[r] + " · MasterPortfolio";
   BASE_TITLE = document.title;
   // 안내 배너는 경험 화면에서는 목록 위, 다른 화면에서는 페이지 맨 위에 둔다
   if (r === "exp") $("main").insertBefore(HINTBAR, $("bulk"));
@@ -1284,7 +1323,7 @@ var HINTBAR = LIVE ? document.getElementById("hintbar") : null;
 function renderView() {
   var V = clear($("view"));
   V.appendChild(HINTBAR);
-  var body = S.route === "home" ? homeView() : S.route === "master" ? masterView() : helpView();
+  var body = S.route === "home" ? homeView() : S.route === "master" ? masterView() : S.route === "chat" ? chatView() : helpView();
   body.forEach(function (n) { if (n) V.appendChild(n); });
 }
 function go(hash) { if (location.hash === hash) route(false); else location.hash = hash; }
@@ -1377,15 +1416,24 @@ function helpView() {
   ])];
 }
 function fetchCloudStatus() {
-  return api("GET", "/api/cloud/status").then(function (r) {
+  return api("GET", "/api/addon/cloud").then(function (r) {
     if (r.ok && r.json) S.cloud = r.json;
-    if (S.route === "master") renderView();
-  }, function () { /* 무시 */ });
+    if (S.route === "master" || S.route === "chat") renderView();
+    if (S.settings) renderSettings();
+  }, function () { /* 선택 모듈 상태 조회 실패는 무시 */ });
+}
+function updateCloudAddon(patch, done) {
+  api("POST", "/api/addon/cloud", patch).then(function (r) {
+    if (!r.ok) { toast(errMsg(r), "err"); if (done) done(false); return; }
+    S.cloud = r.json;
+    if (S.route === "master" || S.route === "chat") renderView();
+    if (done) done(true);
+  }, function () { netErr(); if (done) done(false); });
 }
 function syncCloud(action) {
   if (S.cloudBusy) return;
   S.cloudBusy = true; renderView();
-  api("POST", "/api/cloud/sync", { action: action }).then(function (r) {
+  api("POST", "/api/addon/s3-sync", { action: action }).then(function (r) {
     S.cloudBusy = false;
     if (!r.ok) { toast(errMsg(r), "err"); renderView(); return; }
     var d = r.json || {};
@@ -1393,23 +1441,101 @@ function syncCloud(action) {
     renderView();
   }, function () { S.cloudBusy = false; netErr(); renderView(); });
 }
+function sendChat() {
+  if (S.chatBusy || !S.cloud || !S.cloud.enabled) return;
+  var first = !S.chatMsgs.length, jd = first ? S.chatJd.trim() : "", q = S.chatQ.trim();
+  if (first && !jd && !q) { toast("채용 공고(JD) 또는 질문을 입력하세요", "err"); return; }
+  if (!first && !q) { toast("후속 질문을 입력하세요", "err"); return; }
+  var hist = S.chatMsgs.map(function (m) { return { role: m.role, text: m.text }; });
+  S.chatMsgs.push({ role: "user", text: [jd ? "[채용 공고(JD)]\n" + jd : "", q].filter(Boolean).join("\n\n") });
+  if (first) S.chatJd = ""; S.chatQ = "";
+  S.chatBusy = true; renderView();
+  api("POST", "/api/addon/jd-chat", {
+    jdText: jd || undefined, question: q || undefined, messages: hist, mode: S.chatMode, syncFirst: first && S.chatSync
+  }).then(function (r) {
+    S.chatBusy = false;
+    if (!r.ok) { toast(errMsg(r), "err"); renderView(); return; }
+    var d = r.json || {};
+    S.chatMsgs.push({ role: "assistant", text: d.reply || "", model: d.model_id, usage: d.usage });
+    renderView();
+  }, function () { S.chatBusy = false; netErr(); renderView(); });
+}
+function chatView() {
+  var c = S.cloud;
+  var head = el("div", { class: "doc-bar" }, [
+    el("h1", { class: "h2", style: "margin:0;font-size:20px", text: "AI JD 챗봇 (선택 기능)" }),
+    el("span", { class: "grow" }),
+    c && c.enabled ? el("select", { "aria-label": "모델 모드", value: S.chatMode, onchange: function (ev) { S.chatMode = ev.target.value; } }, [
+      el("option", { value: "fast", text: "빠름 (Nova Lite)" }),
+      el("option", { value: "reasoning", text: "정밀 추론 (Claude Sonnet)" })
+    ]) : null,
+    c && c.enabled ? el("button", { type: "button", class: "btn", "data-k": "chat:reset", disabled: S.chatBusy || !S.chatMsgs.length,
+      onclick: function () { S.chatMsgs = []; renderView(); }, text: "새 대화" }) : null,
+    c && c.enabled ? el("button", { type: "button", class: "btn ghost", "data-k": "chat:disable", disabled: S.chatBusy || busy(),
+      onclick: function () { updateCloudAddon({ enabled: false }, function (ok) { if (ok) toast("클라우드 · JD 챗봇 기능을 껐습니다"); }); }, text: "기능 끄기" }) : null
+  ]);
+  if (!c) return [head, el("p", { class: "muted", style: "max-width:820px;margin:0 auto", text: "상태를 불러오는 중…" })];
+  if (!c.enabled) {
+    return [head, el("section", { class: "panel-card", style: "max-width:820px;margin:0 auto" }, [
+      el("h2", { class: "h2", text: "로그인 없이 AI JD 맞춤 분석 시작하기" }),
+      el("p", { class: "lede", text: "별도의 AWS 계정이나 회원가입 없이, 채택된 Master Record를 기반으로 채용 공고(JD) 분석 · STAR 경험 매칭 · 자기소개서 초안 · 압박 면접 질문을 생성합니다." }),
+      el("p", { class: "muted small", text: "켜면 이 PC 전용 익명 ID(" + c.userId + ")로 S3 경로가 분리되며, 분석 시 채택된 경험 요약과 JD 본문만 AWS 서버로 전송됩니다. 원하지 않으면 ⚙ 설정에서 언제든 끌 수 있습니다." }),
+      el("div", { class: "hero-btns" }, [
+        el("button", { type: "button", class: "btn primary", "data-k": "chat:enable", disabled: busy(),
+          onclick: function () { updateCloudAddon({ enabled: true }, function (ok) { if (ok) toast("AI JD 챗봇이 켜졌습니다"); }); }, text: "로그인 없이 켜기" }),
+        el("button", { type: "button", class: "btn", "data-k": "chat:settings", onclick: openSettings, text: "⚙ 설정에서 보기" })
+      ])
+    ])];
+  }
+  var ad = S.exps.filter(function (e) { return e.review === "adopted"; });
+  var logKids = !S.chatMsgs.length
+    ? [el("p", { class: "muted", style: "margin:0", text: "채택된 경험 " + ad.length + "개(익명 ID: " + c.userId + ")를 바탕으로 채용 공고(JD)를 분석합니다. 아래에 JD를 붙여넣거나 .txt/.md 파일을 불러오세요." })]
+    : S.chatMsgs.map(function (m) {
+        var meta = m.role === "assistant" && m.usage
+          ? el("div", { class: "cmsg-meta", text: (m.model || "") + " · 입력 " + m.usage.inputTokens + " · 출력 " + m.usage.outputTokens + " · 캐시 적중 " + m.usage.cacheReadInputTokens })
+          : null;
+        return el("div", { class: "cmsg " + m.role }, [el("div", { text: m.text }), meta]);
+      });
+  var first = !S.chatMsgs.length;
+  var fileIn = el("input", { type: "file", accept: ".txt,.md,text/plain,text/markdown", hidden: true, onchange: function (ev) {
+    var f = ev.target.files && ev.target.files[0]; if (!f) return;
+    var rd = new FileReader(); rd.onload = function () { S.chatJd = String(rd.result || ""); renderView(); }; rd.readAsText(f, "utf-8");
+  } });
+  return [el("div", { class: "chat" }, [
+    head,
+    el("div", { class: "chat-log", "aria-live": "polite" }, logKids),
+    el("div", { class: "chat-form" }, [
+      fileIn,
+      first ? el("textarea", { "data-k": "chat:jd", placeholder: "채용 공고(JD) 본문을 붙여넣으세요…", value: S.chatJd, oninput: function (ev) { S.chatJd = ev.target.value; } }) : null,
+      el("textarea", { "data-k": "chat:q", style: "min-height:56px", placeholder: first ? "추가 요청사항(선택)" : "후속 질문을 입력하세요 (예: 1번 면접 질문 모범 답안 작성해 줘)…", value: S.chatQ, oninput: function (ev) { S.chatQ = ev.target.value; } }),
+      el("div", { class: "inline" }, [
+        first ? el("button", { type: "button", class: "btn", "data-k": "chat:file", disabled: S.chatBusy, onclick: function () { fileIn.click(); }, text: "JD 파일 불러오기" }) : null,
+        first ? el("label", { class: "ck", style: "margin-left:4px" }, [
+          el("input", { type: "checkbox", "data-k": "chat:sync", checked: !!S.chatSync, onchange: function (ev) { S.chatSync = ev.target.checked; } }),
+          el("span", { class: "muted small", text: "최신 Master Record S3 반영 후 분석" })
+        ]) : null,
+        el("span", { class: "grow" }),
+        el("button", { type: "button", class: "btn primary", "data-k": "chat:send", disabled: S.chatBusy || busy(), onclick: sendChat, text: S.chatBusy ? "분석 중…" : (first ? "JD 분석 요청" : "질문 보내기") })
+      ])
+    ])
+  ])];
+}
 function masterView() {
   var ad = S.exps.filter(function (e) { return e.review === "adopted"; });
   var path = S.output ? S.output.replace(/[\\/]+$/, "") + (S.output.indexOf("\\") >= 0 ? "\\" : "/") + "master.html" : "master.html";
-  var cloudOk = !!(S.cloud && S.cloud.configured);
-  var cloudTitle = cloudOk ? "대상 사용자: " + S.cloud.userId + (S.cloud.bucket ? " (" + S.cloud.bucket + ")" : "") : ".env 클라우드 설정 필요";
+  var c = S.cloud, cloudOn = !!(c && c.enabled);
   var bar = el("div", { class: "doc-bar" }, [
     el("h1", { class: "h2", style: "margin:0;font-size:20px", text: "Master Record" }),
     el("span", { class: "grow" }),
-    el("button", { type: "button", class: "btn", "data-k": "master:sync-up", disabled: !cloudOk || S.cloudBusy || busy(), title: cloudTitle, onclick: function () { syncCloud("upload"); }, text: S.cloudBusy ? "동기화 중…" : "S3 업로드" }),
-    el("button", { type: "button", class: "btn", "data-k": "master:sync-down", disabled: !cloudOk || S.cloudBusy || busy(), title: cloudTitle, onclick: function () { syncCloud("download"); }, text: "S3 내려받기" }),
+    cloudOn ? el("button", { type: "button", class: "btn", "data-k": "master:sync-up", disabled: S.cloudBusy || busy(), title: "익명 ID: " + c.userId, onclick: function () { syncCloud("upload"); }, text: S.cloudBusy ? "동기화 중…" : "S3 업로드" }) : null,
+    cloudOn ? el("button", { type: "button", class: "btn", "data-k": "master:sync-down", disabled: S.cloudBusy || busy(), title: "익명 ID: " + c.userId, onclick: function () { syncCloud("download"); }, text: "S3 내려받기" }) : null,
     el("button", { type: "button", class: "btn", "data-k": "master:copy", title: path, onclick: function (ev) { copy(path, ev.currentTarget); }, text: "master.html 위치 복사" }),
     el("button", { type: "button", class: "btn primary", "data-k": "master:print", disabled: !ad.length, onclick: function () { window.print(); }, text: "인쇄·PDF" })
   ]);
   if (!ad.length) return [bar, emptyBox("채택한 경험이 없습니다", "경험 화면에서 이력서에 쓸 경험을 [채택]하면 여기에 Master Record가 만들어집니다.")];
   var D = el("article", { class: "doc", "aria-label": "Master Record 미리보기" });
   buildDoc(D);
-  return [bar, el("p", { class: "muted small", style: "max-width:820px;margin:0 auto 10px", text: "채택·답변·편집할 때마다 결과 폴더의 master.md·master.html·master-record.json도 자동으로 다시 만들어집니다." + (cloudOk ? " · S3 사용자: " + S.cloud.userId : "") }), D];
+  return [bar, el("p", { class: "muted small", style: "max-width:820px;margin:0 auto 10px", text: "채택·답변·편집할 때마다 결과 폴더의 master.md·master.html·master-record.json도 자동으로 다시 만들어집니다." + (cloudOn ? " · 익명 S3 ID: " + c.userId : "") }), D];
 }
 /* ---------- 키보드·초기화 ---------- */
 function editable(t) { return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable); }
@@ -1487,7 +1613,7 @@ export function renderApp(o: AppOptions): string {
 <body>
 <header class="topnav" id="topnav">
   <a class="logo" href="${live ? "#/" : "#"}" aria-label="MasterPortfolio 홈"><span class="logo-mark" aria-hidden="true">M</span><span class="logo-name">MasterPortfolio</span></a>
-  ${live ? `<nav class="tabs" id="tabs" aria-label="메뉴"><a class="tab" href="#/" data-r="home">홈</a><a class="tab" href="#/exp" data-r="exp">경험</a><a class="tab" href="#/master" data-r="master">마스터</a><a class="tab" href="#/help" data-r="help">도움말</a></nav>` : ""}
+  ${live ? `<nav class="tabs" id="tabs" aria-label="메뉴"><a class="tab" href="#/" data-r="home">홈</a><a class="tab" href="#/exp" data-r="exp">경험</a><a class="tab" href="#/master" data-r="master">마스터</a><a class="tab" href="#/chat" data-r="chat">JD 챗봇</a><a class="tab" href="#/help" data-r="help">도움말</a></nav>` : ""}
   <div class="tn-right"><span class="tn-sub" id="brand-sub"></span><button type="button" class="btn sm ghost" id="theme-btn" aria-label="화면 테마 바꾸기"></button>${live ? `<button type="button" class="btn sm" id="set-btn" aria-haspopup="dialog" aria-label="설정"><span aria-hidden="true">⚙</span><span class="tn-l">설정</span></button>` : ""}</div>
 </header>
 <div class="app" id="app">

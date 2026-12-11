@@ -1,23 +1,21 @@
-import type { LoadedExperience } from "../store/experiences.js";
-import { buildMasterView, type MasterView } from "../store/masterMd.js";
-import { isoNow } from "../store/cards.js";
+import type { LoadedExperience } from "./experiences.js";
+import { buildMasterView, type MasterView } from "./masterMd.js";
+import { isoNow } from "./cards.js";
 import { maskText } from "../privacy/mask.js";
 
 export type MasterRecordJson = {
   schema_version: 1;
   generated_at: string;
-  user_id: string | null;
   total_experiences: number;
   groups: MasterView["groups"];
 };
 
 const maskOpt = (s: string | null): string | null => (s === null ? null : maskText(s).text);
 
-/** Build structured, PII-masked JSON representation of adopted experiences for master-record.json & S3 sync. */
+/** Build structured, PII-masked local JSON export of adopted experiences (`master-record.json`). */
 export function buildMasterRecordJson(
   exps: LoadedExperience[],
   fileTitles: Map<string, string | null>,
-  userId: string | null = null,
   generatedAt: string = isoNow(),
 ): MasterRecordJson {
   const view = buildMasterView(exps, fileTitles);
@@ -46,7 +44,6 @@ export function buildMasterRecordJson(
   return {
     schema_version: 1,
     generated_at: generatedAt,
-    user_id: userId,
     total_experiences: view.total,
     groups,
   };

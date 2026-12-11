@@ -209,11 +209,11 @@ function completeness(exps) {
   });
   return { pct: Math.round(filled / (ad.length * 4) * 100), adopted: ad.length, missing: missing };
 }
-/** 주소의 해시 → 화면: #/ 홈, #/exp 경험, #/master 마스터, #/help 도움말. 그 밖(목차 앵커 #프로젝트 등)은 경험 */
+/** 주소의 해시 → 화면: #/ 홈, #/exp 경험, #/master 마스터, #/chat JD 챗봇, #/help 도움말. 그 밖(목차 앵커 #프로젝트 등)은 경험 */
 function routeOf(hash) {
   var h = String(hash || "");
   if (h === "" || h === "#" || h === "#/") return "home";
-  var m = /^#\/(exp|master|help)\b/.exec(h);
+  var m = /^#\/(exp|master|chat|help)\b/.exec(h);
   return m ? m[1] : "exp";
 }
 /** 예산 비율 % 입력 → 0.05~1 (숫자가 아니면 null) */
@@ -249,7 +249,7 @@ export type Filter = { statuses: string[] | null; contribs: string[]; category: 
 export type Group = { key: string; label: string; items: UiExperience[] };
 export interface AppLogic {
   completeness(exps: Partial<UiExperience>[]): { pct: number; adopted: number; missing: { period: number; contribution: number; star: number; keywords: number } };
-  routeOf(hash: string): "home" | "exp" | "master" | "help";
+  routeOf(hash: string): "home" | "exp" | "master" | "chat" | "help";
   endOf(p: string | null): string;
   yearOf(p: string | null): string;
   inTodo(e: UiExperience, k: string): boolean;

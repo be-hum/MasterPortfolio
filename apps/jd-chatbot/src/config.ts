@@ -1,12 +1,15 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const USER_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+export const DEFAULT_API_BASE_URL = "https://ivx2mwfoej.execute-api.us-east-1.amazonaws.com";
 
 export type ChatbotConfig = {
   apiBaseUrl: string;
-  apiKey: string;
+  apiKey?: string;
   userId: string;
   region: string;
 };
@@ -56,16 +59,63 @@ export function loadDotEnv(
   }
 }
 
-/** Resolve and validate chatbot runtime config from env (and optional .env). */
+function cloudStorePath(env: Record<string, string | undefined> = process.env): string {
+  if (env.MP_CLOUD_FILE?.trim()) return env.MP_CLOUD_FILE.trim();
+  const home = env.MP_HOME_DIR?.trim() || join(homedir(), ".masterportfolio");
+  return join(home, "cloud.json");
+}
+
+/** Load or generate a persistent per-PC anonymous user_id shared with MasterPortfolio / s3-sync. */
+export function resolveOrCreateAnonymousUserId(env: Record<string, string | undefined> = process.env): {
+  userId: string;
+  apiBaseUrl?: string;
+  apiKey?: string;
+} {
+  const file = cloudStorePath(env);
+  let data: Record<string, unknown> = {};
+  if (existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore corrupt file
+    }
+  }
+  const existingId = typeof data.userId === "string" && isValidUserId(data.userId) ? data.userId : null;
+  const userId = existingId ?? `u-${randomBytes(8).toString("hex")}`;
+  if (!existingId) {
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, JSON.stringify({
+        enabled: typeof data.enabled === "boolean" ? data.enabled : false,
+        apiBaseUrl: typeof data.apiBaseUrl === "string" ? data.apiBaseUrl : DEFAULT_API_BASE_URL,
+        userId,
+        apiKey: typeof data.apiKey === "string" ? data.apiKey : "",
+        encryptionKey: typeof data.encryptionKey === "string" ? data.encryptionKey : "",
+      }, null, 2) + "\n", { mode: 0o600 });
+    } catch {
+      // Non-fatal
+    }
+  }
+  return {
+    userId,
+    apiBaseUrl: typeof data.apiBaseUrl === "string" && data.apiBaseUrl.trim() ? data.apiBaseUrl.trim() : undefined,
+    apiKey: typeof data.apiKey === "string" && data.apiKey.trim() ? data.apiKey.trim() : undefined,
+  };
+}
+
+/** Resolve and validate chatbot runtime config from env/.env or anonymous defaults (works without login). */
 export function resolveChatbotConfig(
   env: Record<string, string | undefined> = process.env,
   envPath?: string,
-): ChatbotConfig | null {
+): ChatbotConfig {
   loadDotEnv(envPath, env);
-  const rawUrl = env.MP_API_BASE_URL?.trim();
-  const apiKey = env.MP_API_KEY?.trim();
-  const userId = env.MP_USER_ID?.trim();
-  if (!rawUrl || !apiKey || !userId) return null;
+  const stored = resolveOrCreateAnonymousUserId(env);
+  const rawUrl = env.MP_API_BASE_URL?.trim() || stored.apiBaseUrl || DEFAULT_API_BASE_URL;
+  const apiKey = env.MP_API_KEY?.trim() || stored.apiKey || undefined;
+  const userId = env.MP_USER_ID?.trim() || stored.userId;
 
   let parsedUrl: URL;
   try {

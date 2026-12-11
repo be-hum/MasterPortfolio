@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { checkEnvironment } from "../../src/setup/check.js";
+import { checkEnvironment, createClaudeLoginRunner } from "../../src/setup/check.js";
 import { saveConfig, defaultConfig } from "../../src/config/config.js";
 import { mkTmp } from "../helpers/tmp.js";
 
@@ -21,5 +22,42 @@ describe("checkEnvironment", () => {
     expect(items).toContainEqual({ ok: true, label: `결과 폴더 쓰기 가능: ${d}` });
     expect(items).toContainEqual({ ok: true, label: `읽기 가능: ${docs}` });
     expect(items.some((i) => i.label.startsWith("에이전트"))).toBe(false);
+  });
+});
+
+describe("createClaudeLoginRunner", () => {
+  it("reports missing CLI when claude is not installed", async () => {
+    const r = createClaudeLoginRunner({ versionFn: async () => null });
+    const res = await r.start();
+    expect(res.started).toBe(false);
+    expect(res.running).toBe(false);
+    expect(res.error).toContain("설치");
+  });
+
+  it("captures OAuth URL, opens browser once, and finishes on exit 0", async () => {
+    const opened: string[] = [];
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      exitCode: null as number | null,
+      signalCode: null,
+      kill: () => true,
+    });
+    const r = createClaudeLoginRunner({
+      versionFn: async () => "2.1.0 (Claude Code)",
+      open: (u) => { opened.push(u); return true; },
+      spawnFn: (() => fakeChild) as never,
+    });
+    const started = await r.start();
+    expect(started.started).toBe(true);
+    expect(started.running).toBe(true);
+
+    fakeChild.stdout.emit("data", "Open: https://claude.ai/oauth/authorize?code=123\n");
+    expect(opened).toEqual(["https://claude.ai/oauth/authorize?code=123"]);
+    expect(r.status().url).toBe("https://claude.ai/oauth/authorize?code=123");
+
+    fakeChild.exitCode = 0;
+    fakeChild.emit("close", 0);
+    expect(r.status()).toEqual({ running: false, url: "https://claude.ai/oauth/authorize?code=123", code: 0, error: null });
   });
 });

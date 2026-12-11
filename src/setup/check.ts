@@ -1,13 +1,14 @@
 import { access, constants, readdir } from "node:fs/promises";
-import { exec, execFile } from "node:child_process";
+import { exec, execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { foreignConfigMessage } from "../core/paths.js";
 import { loadConfig } from "../config/config.js";
-import { AcpBridge } from "../agent/bridge.js";
-import { agentForStage } from "../agent/agents.js";
+import { AcpBridge, resolveSpawn } from "../agent/bridge.js";
+import { agentForStage, withLocalExecutable } from "../agent/agents.js";
+import { openBrowser } from "../ui/open.js";
 
 const run = promisify(execFile);
 const runShell = promisify(exec);
@@ -19,8 +20,12 @@ export type AgentProbe = { ok: true } | { ok: false; kind: string; label: string
  * 로그인이 풀렸으면 kind="auth".
  */
 export async function probeAgent(config: Awaited<ReturnType<typeof loadConfig>>): Promise<AgentProbe> {
-  const cfg = config.agents[config.agent] ? agentForStage(config, "triage") : null;
+  ensureClaudeOnPath();
+  let cfg = config.agents[config.agent] ? agentForStage(config, "triage") : null;
   if (!cfg) return { ok: false, kind: "config", label: `에이전트 설정 없음: ${config.agent}`, fix: "`mp init`을 다시 실행하세요" };
+  if (cfg.command === "npx" && !cfg.env?.CLAUDE_CODE_EXECUTABLE && !cfg.env?.CODEX_PATH) {
+    cfg = await withLocalExecutable(config.agent, cfg);
+  }
   const b = new AcpBridge(cfg);
   try {
     await b.start(); const s = await b.newSession();
@@ -65,6 +70,90 @@ export async function claudeVersion(): Promise<string | null> {
     const v = String(stdout).trim().split(/\r?\n/)[0];
     return v || null;
   } catch { return null; }
+}
+
+export type ClaudeLoginStatus = { running: boolean; url: string | null; code: number | null; error: string | null };
+
+/**
+ * `claude auth login`을 백그라운드로 띄워 브라우저 OAuth 로그인을 시작한다.
+ * 출력에서 로그인 URL(https://...)이 잡히면 openBrowser로도 열어 WSL/Windows에서도 브라우저가 뜨게 한다.
+ */
+export function createClaudeLoginRunner(deps: {
+  open?: (url: string) => boolean;
+  spawnFn?: typeof spawn;
+  versionFn?: () => Promise<string | null>;
+  timeoutMs?: number;
+} = {}) {
+  let child: ChildProcess | null = null;
+  let timer: NodeJS.Timeout | null = null;
+  let state: ClaudeLoginStatus = { running: false, url: null, code: null, error: null };
+
+  const stop = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill(); } catch { /* ignore */ }
+    }
+    child = null;
+  };
+
+  const start = async (): Promise<ClaudeLoginStatus & { started: boolean }> => {
+    if (state.running && child) return { ...state, started: false };
+    ensureClaudeOnPath();
+    const ver = await (deps.versionFn ?? claudeVersion)();
+    if (!ver) {
+      state = { running: false, url: null, code: 1, error: "Claude Code CLI가 설치되어 있지 않습니다." };
+      return { ...state, started: false };
+    }
+    const plan = resolveSpawn("claude", ["auth", "login"]);
+    const spawnFn = deps.spawnFn ?? spawn;
+    const open = deps.open ?? openBrowser;
+    state = { running: true, url: null, code: null, error: null };
+    const p = spawnFn(plan.file, plan.args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      shell: false,
+      windowsVerbatimArguments: plan.windowsVerbatimArguments,
+    });
+    child = p;
+    let opened = false;
+    const onText = (chunk: string) => {
+      const m = chunk.match(/https:\/\/[^\s"'<>]+/);
+      if (m && !state.url) {
+        state.url = m[0];
+        if (!opened) { opened = true; open(m[0]); }
+      }
+    };
+    p.stdout?.setEncoding("utf8");
+    p.stderr?.setEncoding("utf8");
+    p.stdout?.on("data", onText);
+    p.stderr?.on("data", onText);
+    p.once("error", (e) => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      child = null;
+      state = { ...state, running: false, code: 1, error: e.message };
+    });
+    p.once("close", (code) => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      child = null;
+      state = { ...state, running: false, code: code ?? 1, error: code === 0 ? null : (state.error ?? `종료 코드 ${code ?? 1}`) };
+    });
+    timer = setTimeout(() => {
+      if (child) {
+        state.error = "로그인 대기 시간이 초과되었습니다 (3분).";
+        stop();
+        state.running = false;
+        state.code = 1;
+      }
+    }, deps.timeoutMs ?? 180_000);
+    timer.unref?.();
+    return { ...state, started: true };
+  };
+
+  return {
+    start,
+    status: (): ClaudeLoginStatus => ({ ...state }),
+    stop,
+  };
 }
 
 export type CheckItem = { ok: boolean; label: string; fix?: string; warn?: boolean };

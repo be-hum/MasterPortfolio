@@ -10,7 +10,6 @@ import { runGroup } from "./commands/group.js";
 import { runReview } from "./commands/review.js";
 import { runKeywords } from "./commands/keywords.js";
 import { refreshMaster, runMaster } from "./commands/master.js";
-import { runSync } from "./commands/cloud.js";
 import { VERSION } from "./version.js";
 import { runServe, runUi } from "./commands/ui.js";
 import { runStart } from "./commands/start.js";
@@ -69,14 +68,7 @@ export function buildProgram(): Command {
     .option("--budget <share>", "이번 실행이 쓸 5시간 사용량 창 비율(0~1)", parseBudget)
     .action(async (o) => { process.exitCode = (await runKeywords({ all: o.all, yes: o.yes, logPrompts: o.logPrompts, budget: o.budget })).code; await refreshMaster(); });
   program.command("master").description("채택된 경험 카드로 master.md·master.html·master-record.json 생성(LLM 없음)")
-    .option("--no-sync", "S3 자동 업로드를 건너뜀")
-    .action(async (o) => { process.exitCode = (await runMaster({ sync: o.sync })).code; });
-  program.command("sync").description("S3 Presigned URL로 Master Record 업로드/다운로드")
-    .option("--pull", "S3에서 최신 master-record.json 내려받기")
-    .option("--user <id>", "대상 user_id 재정의")
-    .option("--file <path>", "업로드할 JSON 파일 경로 지정")
-    .option("--output <path>", "--pull 시 저장할 파일 경로 지정")
-    .action(async (o) => { process.exitCode = await runSync({ pull: o.pull, user: o.user, file: o.file, output: o.output }); });
+    .action(async () => { process.exitCode = (await runMaster()).code; });
   program.command("ui").description("브라우저에서 결과 보기·결정·답변·반영")
     .option("--port <n>", "포트(기본: 임의)", parseLimit).option("--no-open", "브라우저를 열지 않음")
     .action(async (o) => { process.exitCode = (await runUi({ port: o.port, open: o.open })).code; });
