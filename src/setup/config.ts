@@ -3,6 +3,7 @@ import { defaultConfig, loadConfig, saveConfig } from "../config/config.js";
 import { isForeignPath, pathKey, writeOutputPointer } from "../core/paths.js";
 import { existsSync } from "node:fs";
 import { withLocalExecutable } from "../agent/agents.js";
+import { normalizeWebUrl } from "../extractors/web.js";
 import { homedir } from "node:os";
 import { join, posix, resolve, win32 } from "node:path";
 import type { Config } from "../core/schema.js";
@@ -17,8 +18,8 @@ export function normalizeFolderInput(raw: string, home: string = homedir()): str
   return resolve(s);
 }
 
-export type SetupInput = { university: string; keywords: string[]; folders: string[]; planScale: number; output: string; agent?: string };
-export type SetupValidation = { ok: true; folders: string[]; output: string } | { ok: false; errors: string[] };
+export type SetupInput = { university: string; keywords: string[]; folders: string[]; urls?: string[]; planScale: number; output: string; agent?: string };
+export type SetupValidation = { ok: true; folders: string[]; urls?: string[]; output: string } | { ok: false; errors: string[] };
 
 export class SetupError extends Error {
   /** existing: 고른 결과 폴더에 이미 MasterPortfolio 설정이 있음(덮어쓰지 않음) */
@@ -54,7 +55,15 @@ export async function validateSetup(i: SetupInput, opts: { lenient?: boolean } =
     seen.add(pathKey(f)); folders.push(f);
     if (!opts.lenient && (await isDir(f)) !== true) errors.push(`폴더를 찾을 수 없습니다: ${f}`);
   }
-  if (!folders.length && !opts.lenient) errors.push("스캔할 폴더를 하나 이상 고르세요");
+  const urls: string[] = [];
+  const seenUrl = new Set<string>();
+  for (const rawUrl of i.urls ?? []) {
+    if (!String(rawUrl || "").trim()) continue;
+    const norm = normalizeWebUrl(rawUrl);
+    if (!norm) { errors.push(`올바른 웹 주소(https://...)를 입력하세요: ${rawUrl}`); continue; }
+    if (!seenUrl.has(norm)) { seenUrl.add(norm); urls.push(norm); }
+  }
+  if (!folders.length && !urls.length && !opts.lenient) errors.push("스캔할 폴더를 하나 이상 고르세요");
   const outBad = opts.lenient ? null : pathInputError(i.output ?? "");
   const output = outBad ? null : normalizeFolderInput(i.output ?? "");
   if (outBad) errors.push(outBad);
@@ -64,7 +73,8 @@ export async function validateSetup(i: SetupInput, opts: { lenient?: boolean } =
     if (seen.has(pathKey(output))) errors.push("결과 폴더는 스캔 폴더와 달라야 합니다");
   }
   if (![1, 5, 20].includes(i.planScale)) errors.push("요금제 배수는 1, 5, 20 중 하나여야 합니다");
-  return errors.length ? { ok: false, errors } : { ok: true, folders, output: output! };
+  if (errors.length) return { ok: false, errors };
+  return urls.length ? { ok: true, folders, urls, output: output! } : { ok: true, folders, output: output! };
 }
 
 /**
@@ -84,7 +94,7 @@ export async function createSetupConfig(i: SetupInput, opts: { lenient?: boolean
     throw new SetupError([`이 폴더에는 이미 MasterPortfolio 결과가 있습니다: ${v.output}. 그대로 쓰거나 다른 폴더를 고르세요.`], v.output);
   }
   await mkdir(v.output, { recursive: true });
-  const config = defaultConfig({ university: { input: i.university, keywords: i.keywords }, scanFolders: v.folders, agent: i.agent ?? "claude" });
+  const config = defaultConfig({ university: { input: i.university, keywords: i.keywords }, scanFolders: v.folders, scanUrls: v.urls ?? [], agent: i.agent ?? "claude" });
   config.budget.planScale = i.planScale;
   if (config.agents[config.agent]) config.agents[config.agent] = await withLocalExecutable(config.agent, config.agents[config.agent]);
   await saveConfig(v.output, config);

@@ -149,6 +149,19 @@ describe("setup mode (11.6)", () => {
     expect(r.json).toEqual({ ok: true, items });
     expect(args).toEqual([null, { skipAgent: true }]);
   });
+
+  it("web-preview (setup mode): validates URL and returns discovered RSS/article count", async () => {
+    const { call } = await boot(null, {
+      webPreview: async () => [
+        { url: "https://computudy-note.is-a.dev/article/a", title: "글 A" },
+        { url: "https://computudy-note.is-a.dev/article/b", title: "글 B" },
+      ],
+    });
+    expect((await call("POST", "/api/web-preview", { url: "http://127.0.0.1/" })).status).toBe(400);
+    const ok = await call("POST", "/api/web-preview", { url: "computudy-note.is-a.dev" });
+    expect(ok.status).toBe(200);
+    expect(ok.json).toEqual({ ok: true, url: "https://computudy-note.is-a.dev/", count: 2, samples: ["글 A", "글 B"] });
+  });
 });
 
 describe("settings API (11.6)", () => {
@@ -314,6 +327,14 @@ describe("settings API (11.6)", () => {
       expect(p2.status).toBe(200);
       cfg = await loadConfig(out);
       expect(cfg.agent).toBe("gemini");
+
+      const badUrl = await call("POST", "/api/settings", { scanUrls: ["http://127.0.0.1/"] });
+      expect(badUrl.status).toBe(400);
+      const okUrl = await call("POST", "/api/settings", { scanUrls: ["https://computudy-note.is-a.dev"] });
+      expect(okUrl.status).toBe(200);
+      cfg = await loadConfig(out);
+      expect(cfg.scanUrls).toEqual(["https://computudy-note.is-a.dev/"]);
+      expect((await call("GET", "/api/settings")).json.scanUrls).toEqual(["https://computudy-note.is-a.dev/"]);
     } finally {
       if (prevKeyFile === undefined) delete process.env.MP_GEMINI_KEY_FILE;
       else process.env.MP_GEMINI_KEY_FILE = prevKeyFile;

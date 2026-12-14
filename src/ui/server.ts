@@ -13,6 +13,7 @@ import { clampKeywords } from "../analyzer/keywords.js";
 import { buildUiState, loadFileTitles } from "./model.js";
 import { suggestFolders, defaultOutputDir } from "../setup/folders.js";
 import { createSetupConfig, normalizeFolderInput, validateSetup, SetupError } from "../setup/config.js";
+import { discoverWebEntries, normalizeWebUrl } from "../extractors/web.js";
 import { pathKey } from "../core/paths.js";
 import { checkEnvironment, agentVersion, createAgentLoginRunner, ensureClaudeOnPath, probeAgent, type AgentProbe, type ClaudeLoginStatus, type SupportedAgent } from "../setup/check.js";
 import { DEFAULT_AGENTS, UI_AGENTS, withLocalExecutable } from "../agent/agents.js";
@@ -52,6 +53,8 @@ export type SetupDeps = {
   claudeVersion?: () => Promise<string | null>;
   /** 에이전트(Claude) 연결·로그인 확인 */
   probe?: (config: Awaited<ReturnType<typeof loadConfig>>) => Promise<AgentProbe>;
+  /** 블로그·웹 링크 RSS/글 미리 확인(테스트 주입용) */
+  webPreview?: (url: string) => Promise<Array<{ url: string; title?: string }>>;
   /** 선택 클라우드/JD 챗봇 확장 모듈 테스트 주입 */
   addonFile?: string;
   addonFetch?: FetchLike;
@@ -324,12 +327,24 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     }, o.masterDelayMs ?? 400);
   };
 
-  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/claude-login", "/api/claude-login/code", "/api/gemini-key", "/api/heartbeat"]);
+  const SETUP_OPEN = new Set(["/api/setup", "/api/setup/suggest", "/api/pick-folder", "/api/check", "/api/shutdown", "/api/claude-status", "/api/claude-login", "/api/claude-login/code", "/api/gemini-key", "/api/web-preview", "/api/heartbeat"]);
   const busyErr = () => new HttpError(409, "작업 실행 중에는 수정할 수 없습니다. 끝난 뒤 다시 시도하세요.");
 
   async function settingsPost(b: Record<string, unknown>, dir: string) {
     if (job?.running) throw busyErr();
     const c = await loadConfig(dir);
+    if (b.scanUrls !== undefined) {
+      if (!Array.isArray(b.scanUrls) || !b.scanUrls.every((x) => typeof x === "string")) throw new HttpError(400, "scanUrls는 문자열 목록이어야 합니다.");
+      const urls: string[] = [];
+      const seenUrl = new Set<string>();
+      for (const raw of b.scanUrls as string[]) {
+        if (!raw.trim()) continue;
+        const norm = normalizeWebUrl(raw);
+        if (!norm) throw new HttpError(400, `올바른 웹 주소(https://...)를 입력하세요: ${raw}`);
+        if (!seenUrl.has(norm)) { seenUrl.add(norm); urls.push(norm); }
+      }
+      c.scanUrls = urls;
+    }
     if (b.scanFolders !== undefined) {
       if (!Array.isArray(b.scanFolders) || !b.scanFolders.every((x) => typeof x === "string")) throw new HttpError(400, "scanFolders는 문자열 목록이어야 합니다.");
       // 이미 설정에 있던 폴더는 다시 검사하지 않는다(예: WSL이 꺼져 있으면 \\wsl.localhost 폴더가 일시적으로 안 보임). 새로 추가한 폴더만 엄격히 검사
@@ -337,10 +352,10 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       const list = b.scanFolders as string[];
       const added = list.filter((f) => { const n = normalizeFolderInput(f); return !!n && !known.has(pathKey(n)); });
       const kept = c.scanFolders.filter((f) => list.some((x) => { const n = normalizeFolderInput(x); return !!n && pathKey(n) === pathKey(f); }));
-      if (!kept.length && !added.length) throw new HttpError(400, "스캔할 폴더를 하나 이상 고르세요");
+      if (!kept.length && !added.length && !c.scanUrls.length) throw new HttpError(400, "스캔할 폴더를 하나 이상 고르세요");
       let addedOk: string[] = [];
       if (added.length) {
-        const v = await validateSetup({ university: c.university.input, keywords: c.university.keywords, folders: added, planScale: 1, output: dir });
+        const v = await validateSetup({ university: c.university.input, keywords: c.university.keywords, folders: added, urls: c.scanUrls, planScale: 1, output: dir });
         if (!v.ok) throw new HttpError(400, v.errors[0], { errors: v.errors });
         addedOk = v.folders;
       }
@@ -446,7 +461,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
     if (path === "/api/settings" && method === "GET") {
       const dir = cur();
       const c = await loadConfig(dir);
-      return send(res, 200, { ok: true, output: dir, university: c.university.input, keywords: c.university.keywords, scanFolders: c.scanFolders,
+      return send(res, 200, { ok: true, output: dir, university: c.university.input, keywords: c.university.keywords, scanFolders: c.scanFolders, scanUrls: c.scanUrls,
         agent: c.agent, codexModel: c.models.codex ?? "", hasGeminiKey: Boolean(loadGeminiApiKey()),
         planScale: c.budget.planScale, fiveHourShare: c.budget.fiveHourShare,
         scope: Object.entries(c.scope.decisions).map(([p, d]) => ({ path: p, decision: d.decision, by: d.by, at: d.at })),
@@ -467,6 +482,13 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       if (!code) throw new HttpError(400, "인증 코드를 입력하세요.");
       if (!agentLogin.submitCode(code)) throw new HttpError(409, "진행 중인 로그인이 없습니다. [브라우저로 로그인]을 먼저 누르세요.");
       return send(res, 200, { ok: true });
+    }
+    if (path === "/api/web-preview") {
+      const raw = typeof b.url === "string" ? b.url : "";
+      const norm = normalizeWebUrl(raw);
+      if (!norm) throw new HttpError(400, "올바른 웹 주소(https://...)를 입력하세요.");
+      const list = await (sd.webPreview ?? ((u: string) => discoverWebEntries(u, { maxArticles: 100 })))(norm);
+      return send(res, 200, { ok: true, url: norm, count: list.length, samples: list.slice(0, 3).map((e) => e.title || e.url) });
     }
     if (path === "/api/gemini-key") {
       if (typeof b.apiKey !== "string") throw new HttpError(400, "apiKey 문자열이 필요합니다.");
@@ -497,6 +519,7 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
         university: typeof b.university === "string" ? b.university : "",
         keywords: Array.isArray(b.keywords) ? b.keywords.filter((x): x is string => typeof x === "string") : [],
         folders: Array.isArray(b.folders) ? b.folders.filter((x): x is string => typeof x === "string") : [],
+        urls: Array.isArray(b.urls) ? b.urls.filter((x): x is string => typeof x === "string") : undefined,
         planScale: typeof b.planScale === "number" ? b.planScale : 1,
         output: typeof b.output === "string" ? b.output : "",
         agent: (b.agent === "codex" || b.agent === "gemini" || b.agent === "claude") ? b.agent : "claude",

@@ -15,6 +15,7 @@ export type Decision = { protect: boolean } | { keep: boolean };
 
 /** 원본이 확실히 없을 때만 true: ENOENT이고 상위 폴더는 존재해야 한다(드라이브/공유 오프라인 구분). */
 async function definitelyMissing(p: string): Promise<boolean> {
+  if (/^https?:\/\//i.test(p)) return false;
   try { await access(p); return false; }
   catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;

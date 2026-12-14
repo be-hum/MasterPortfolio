@@ -163,3 +163,14 @@ describe("multi-agent setupPayload & settingsDiff", () => {
     expect(L.settingsDiff({ ...b, agent: "codex", codexModel: "gpt-5.3-codex" }, b)).toEqual({ agent: "codex", codexModel: "gpt-5.3-codex" });
   });
 });
+
+describe("scanUrls in appLogic", () => {
+  it("allows step 2 with urls even when no folders are checked and tracks settingsDiff", () => {
+    const w = { university: "", keywords: [], folders: [], urls: ["https://computudy-note.is-a.dev/"], planScale: 1, output: "/out" };
+    expect(L.wizardErrors(2, w)).toEqual([]);
+    expect(L.setupPayload(w).urls).toEqual(["https://computudy-note.is-a.dev/"]);
+    const base = { scanFolders: ["/a"], scanUrls: [], planScale: 1, fiveHourShare: 0.3, keywords: "", agent: "claude", codexModel: "" };
+    expect(L.settingsDiff({ ...base }, base)).toEqual({});
+    expect(L.settingsDiff({ ...base, scanUrls: ["https://computudy-note.is-a.dev/"] }, base)).toEqual({ scanUrls: ["https://computudy-note.is-a.dev/"] });
+  });
+});

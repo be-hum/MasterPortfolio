@@ -199,7 +199,7 @@ var AGENTS = [
 function agentTitle(a) { return a === "codex" ? "Codex" : a === "gemini" ? "Gemini API" : "Claude Code"; }
 
 function wizInit() {
-  return { pre: "intro", agent: "claude", geminiKey: "", geminiSaving: false, loginCode: "", loginCodeBusy: false, claude: null, claudeChecking: false, claudeSkipped: false, step: 1, university: "", sugUni: null, keywords: [], kwIn: "", folders: [], pathIn: "", planScale: 1, output: "", outputAuto: true,
+  return { pre: "intro", agent: "claude", geminiKey: "", geminiSaving: false, loginCode: "", loginCodeBusy: false, claude: null, claudeChecking: false, claudeSkipped: false, step: 1, university: "", sugUni: null, keywords: [], kwIn: "", folders: [], pathIn: "", urls: [], urlIn: "", urlPreview: {}, planScale: 1, output: "", outputAuto: true,
     errs: [], busy: null, picking: null, pickMsg: null, saved: false, savedOut: "", checks: null, checking: false };
 }
 function enterSetup() {
@@ -455,6 +455,7 @@ function wizSubmit() {
   if (k === "w:uni") wizFind();
   else if (k === "w:kwin") wizAddKw();
   else if (k === "w:path") wizAddPath(W.pathIn);
+  else if (k === "w:url") wizAddUrl(W.urlIn);
   else wizNext();
 }
 function wizPrev() { if (W.step > 1 && !W.saved && !W.busy) goStep(W.step - 1); }
@@ -464,6 +465,40 @@ function wizAddKw() {
   var ex = W.keywords.filter(function (k) { return k.text === t; })[0];
   if (ex) ex.checked = true; else W.keywords.push({ text: t, checked: true, manual: true });
   W.kwIn = ""; renderSetup();
+}
+function cleanUrlInput(u) {
+  var s = stripQuotes(u);
+  if (!s) return "";
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s) && /^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+([/:?#].*)?$/.test(s)) s = "https://" + s;
+  return s;
+}
+function previewWebUrl(ctx, url, rr) {
+  ctx.urlPreview = ctx.urlPreview || {};
+  ctx.urlPreview[url] = { loading: true };
+  rr();
+  api("POST", "/api/web-preview", { url: url }).then(function (r) {
+    if (!ctx || !ctx.urlPreview) return;
+    if (!r.ok) { ctx.urlPreview[url] = { error: errMsg(r) }; rr(); return; }
+    ctx.urlPreview[url] = { count: r.json.count || 0, samples: r.json.samples || [] };
+    rr();
+  }, function () { if (ctx && ctx.urlPreview) { ctx.urlPreview[url] = { error: "링크를 확인하지 못했습니다" }; rr(); } });
+}
+function urlPreviewLine(ctx, u) {
+  var pv = ctx && ctx.urlPreview && ctx.urlPreview[u];
+  if (!pv) return null;
+  if (pv.loading) return el("span", { class: "ck-s", text: "RSS · 글 목록 확인 중…" });
+  if (pv.error) return el("span", { class: "ck-s", style: "color:var(--err,#b91c1c)", text: pv.error });
+  if (!pv.count) return el("span", { class: "ck-s", text: "가져올 글을 찾지 못했습니다(비공개·SPA 사이트일 수 있음)" });
+  return el("span", { class: "ck-s", text: "RSS·웹 글 " + pv.count + "개 확인됨" + (pv.samples && pv.samples.length ? " (" + pv.samples.join(", ") + ")" : "") });
+}
+function wizAddUrl(u) {
+  if (!W) return;
+  var s = cleanUrlInput(u);
+  if (!s) return;
+  if (!/^https?:\/\/\S+$/i.test(s)) { W.errs = ["올바른 웹 주소(https://...)를 입력하세요"]; renderSetup(); return; }
+  if (W.urls.indexOf(s) >= 0) { toast("이미 목록에 있는 링크입니다"); return; }
+  W.urls.push(s); W.urlIn = ""; W.errs = [];
+  previewWebUrl(W, s, renderSetup);
 }
 function wizAddPath(p) {
   if (!W) return;
@@ -608,6 +643,16 @@ function step2() {
     })));
   });
   out.push(el("p", { class: "lead small", style: "margin:12px 0 0", text: "선택한 폴더 " + n + "개" }));
+  out.push(el("h3", { class: "sub-h", style: "margin-top:18px", text: "개인 블로그 · 웹 링크 (선택)" }));
+  out.push(el("p", { class: "lead small", style: "margin:0 0 8px", text: "개인 블로그(RSS/홈)나 GitHub·글 주소를 넣으면 스캔할 때 글 내용도 함께 카드로 모아 경험에 묶습니다." }));
+  out.push(el("div", { class: "inline" }, [
+    inp("w:url", W.urlIn, function (v) { W.urlIn = v; }, { placeholder: "예: https://computudy-note.is-a.dev", "aria-label": "블로그 또는 웹 링크 입력", onkeydown: onEnter(function () { wizAddUrl(W.urlIn); }) }),
+    el("button", { type: "button", class: "btn", "data-k": "w:uadd", onclick: function () { wizAddUrl(W.urlIn); }, text: "추가" })
+  ]));
+  if (W.urls.length) out.push(el("ul", { class: "cklist", style: "margin-top:8px" }, W.urls.map(function (u, i) {
+    return el("li", { class: "frow" }, [el("span", { class: "ck-t", style: "flex:1" }, [el("span", { class: "ck-l mono", text: u }), urlPreviewLine(W, u)]),
+      el("button", { type: "button", class: "btn sm", "data-k": "w:urm:" + i, onclick: function () { W.urls.splice(i, 1); renderSetup(); }, text: "제거" })]);
+  })));
   return out;
 }
 function step3() {
@@ -646,6 +691,8 @@ function step4() {
     el("dt", { text: "대학" }), el("dd", { text: p.university || "건너뜀" }),
     el("dt", { text: "검색 이름" }), el("dd", { text: p.keywords.length ? p.keywords.join(", ") : "없음" }),
     el("dt", { text: "스캔 폴더 " + p.folders.length + "개" }), el("dd", {}, [el("ul", {}, p.folders.map(function (f) { return el("li", { class: "mono", text: f }); }))]),
+    (p.urls && p.urls.length) ? el("dt", { text: "블로그 · 링크 " + p.urls.length + "개" }) : null,
+    (p.urls && p.urls.length) ? el("dd", {}, [el("ul", {}, p.urls.map(function (u) { return el("li", { class: "mono", text: u }); }))]) : null,
     el("dt", { text: "요금제" }), el("dd", { text: plan ? plan[1] : "-" }),
     el("dt", { text: "결과 폴더" }), el("dd", { class: "mono", text: p.output })
   ]));
@@ -661,10 +708,10 @@ document.addEventListener("keydown", function (ev) {
 
 /* ---------- 설정 화면 ---------- */
 var ST = null;
-function formOf(j) { return { scanFolders: j.scanFolders.slice(), planScale: j.planScale, fiveHourShare: j.fiveHourShare, keywords: j.keywords.join(", "), agent: j.agent || "claude", codexModel: j.codexModel || "" }; }
+function formOf(j) { return { scanFolders: j.scanFolders.slice(), scanUrls: (j.scanUrls || []).slice(), planScale: j.planScale, fiveHourShare: j.fiveHourShare, keywords: j.keywords.join(", "), agent: j.agent || "claude", codexModel: j.codexModel || "" }; }
 function openSettings() {
   if (S.settings) return;
-  ST = { data: null, err: null, form: null, base: null, pct: "", pathIn: "", sugg: null, suggBusy: false, scopeQ: "", confirm: null,
+  ST = { data: null, err: null, form: null, base: null, pct: "", pathIn: "", urlIn: "", urlPreview: {}, sugg: null, suggBusy: false, scopeQ: "", confirm: null,
     checks: null, checking: false, saving: false, errs: [], picking: null, pickMsg: null, leave: false,
     geminiKey: "", geminiSaving: false,
     cloudUrl: "", cloudUser: "", cloudApiKey: "", cloudEncKey: "", cloudSaving: false };
@@ -710,6 +757,15 @@ function setAddPath(p) {
   ST.form.scanFolders.unshift(s); ST.pathIn = ""; ST.errs = [];
   renderSettings();
 }
+function setAddUrl(u) {
+  if (!ST) return;
+  var s = cleanUrlInput(u);
+  if (!s) return;
+  if (!/^https?:\/\/\S+$/i.test(s)) { ST.errs = ["올바른 웹 주소(https://...)를 입력하세요"]; renderSettings(); return; }
+  if (ST.form.scanUrls.indexOf(s) >= 0) { toast("이미 목록에 있는 링크입니다"); return; }
+  ST.form.scanUrls.unshift(s); ST.urlIn = ""; ST.errs = [];
+  previewWebUrl(ST, s, renderSettings);
+}
 function saveSettings() {
   if (!ST || !ST.form || ST.saving) return;
   var share = pctToShare(ST.pct);
@@ -717,13 +773,14 @@ function saveSettings() {
   ST.form.fiveHourShare = share;
   var body = settingsDiff(ST.form, ST.base);
   if (!Object.keys(body).length) { toast("바뀐 내용이 없습니다"); return; }
-  if (body.scanFolders && !body.scanFolders.length) { ST.errs = ["스캔할 폴더를 하나 이상 남겨 두세요"]; renderSettings(); return; }
+  if (body.scanFolders && !body.scanFolders.length && !(ST.form.scanUrls && ST.form.scanUrls.length)) { ST.errs = ["스캔할 폴더를 하나 이상 남겨 두세요"]; renderSettings(); return; }
   ST.saving = true; ST.errs = []; renderSettings();
   api("POST", "/api/settings", body).then(function (r) {
     if (!ST) return;
     ST.saving = false;
     if (r.ok) {
-      toast("설정을 저장했습니다"); ST.leave = false;
+      toast(body.scanUrls && body.scanUrls.length ? "블로그 링크를 저장했습니다 · [한 번에 정리] 또는 [새 자료 스캔]을 누르면 RSS 글을 가져와 Record로 만듭니다" : "설정을 저장했습니다");
+      ST.leave = false;
       fetchSettings(true, false);
       if (body.agent) { S.agentName = body.agent; fetchAgent(true); }
       return;
@@ -779,7 +836,7 @@ function renderSettings() {
         : [el("p", { class: "muted", text: "불러오는 중…" })]));
       return;
     }
-    [setQuestions(), setAgent(), setFolders(), setPlan(), setKeywords(), setScope(), setCloud(), setOutput(), setCheck()].forEach(function (c) { if (c) inner.appendChild(c); });
+    [setQuestions(), setAgent(), setFolders(), setUrls(), setPlan(), setKeywords(), setScope(), setCloud(), setOutput(), setCheck()].forEach(function (c) { if (c) inner.appendChild(c); });
     if (ST.focusQ) { ST.focusQ = false; setTimeout(function () { var h = $("set-h-q"); if (h) { h.scrollIntoView({ block: "start" }); var b = document.querySelector('[data-k^="set:qa:"]'); if (b) b.focus({ preventScroll: true }); } }, 0); }
   });
 }
@@ -838,6 +895,20 @@ function setFolders() {
     })) : el("p", { class: "lead small", text: "새로 제안할 폴더가 없습니다." }));
   }
   return card("set-h-f", "스캔 폴더", "이 폴더들 안에서 새 자료를 찾습니다. 바꾼 뒤 [저장]을 누르세요.", kids);
+}
+function setUrls() {
+  var f = ST.form, urls = f.scanUrls || [];
+  var kids = [
+    urls.length ? el("ul", { class: "cklist" }, urls.map(function (u, i) {
+      return el("li", { class: "frow" }, [el("span", { class: "ck-t", style: "flex:1" }, [el("span", { class: "ck-l mono", text: u }), urlPreviewLine(ST, u)]),
+        el("button", { type: "button", class: "btn sm", "data-k": "set:urm:" + i, onclick: function () { f.scanUrls.splice(i, 1); renderSettings(); }, text: "제거" })]);
+    })) : el("p", { class: "lead small", text: "등록된 블로그·링크가 없습니다." }),
+    el("div", { class: "inline", style: "margin-top:10px" }, [
+      inp("set:url", ST.urlIn, function (v) { ST.urlIn = v; }, { placeholder: "예: https://computudy-note.is-a.dev (블로그 홈 또는 글 URL)", "aria-label": "블로그 또는 웹 링크 입력", onkeydown: onEnter(function () { setAddUrl(ST.urlIn); }) }),
+      el("button", { type: "button", class: "btn", "data-k": "set:uadd", onclick: function () { setAddUrl(ST.urlIn); }, text: "추가" })
+    ])
+  ];
+  return card("set-h-u", "개인 블로그 · 웹 링크 (선택)", "블로그 주소(RSS/홈)나 개별 글 URL을 추가해 [저장]하면 [새 자료 스캔] 시 함께 수집해 경험으로 묶습니다.", kids);
 }
 function saveGeminiKeySet() {
   if (!ST || ST.geminiSaving) return;

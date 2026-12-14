@@ -17,6 +17,7 @@ import { sanitize } from "../privacy/mask.js";
 import { truncateSanitized, headSanitized } from "../privacy/sanitized.js";
 import { triageFiles, TRIAGE_HEAD_CHARS, type TriageItem } from "../analyzer/triage.js";
 import { extractorFor as defaultExtractorFor } from "../extractors/registry.js";
+import { fetchWebArticles } from "../extractors/web.js";
 import type { ExtractResult } from "../extractors/types.js";
 import { makeBatches, type BatchItem } from "../analyzer/batch.js";
 import { analyzeBatches, type Stop } from "../analyzer/analyze.js";
@@ -48,6 +49,8 @@ export type ScanOptions = {
   askScope?: ScopeAsk;
   /** 테스트용: 추출기 선택 교체 */
   extractorFor?: typeof defaultExtractorFor;
+  /** 테스트용: 웹·블로그 글 수집기 교체 */
+  webFetcher?: typeof fetchWebArticles;
 };
 
 export async function runScan(opts: ScanOptions): Promise<{ code: number; report: ScanReport | null }> {
@@ -188,6 +191,31 @@ export async function runScan(opts: ScanOptions): Promise<{ code: number; report
     // 본문 상한(9.7 C): 전문을 마스킹한 뒤 자른다. 배치 크기도 자른 길이로 계산된다.
     items.push({ id, relPath, format: c.format, modified: localDate(c.mtimeMs), text: truncateSanitized(s.text) });
     triageById.set(id, { id, relPath, format: c.format, chars: s.text.length, head: headSanitized(s.text, TRIAGE_HEAD_CHARS) });
+  }
+  if (!scopeStop && config.scanUrls.length) {
+    const wt0 = Date.now();
+    const webArticles = await (opts.webFetcher ?? fetchWebArticles)(config.scanUrls, { log });
+    for (const a of webArticles) {
+      const known = state.files[a.url];
+      if (known) {
+        if (known.source_hash !== a.hash) { report.changed.push(a.url); continue; }
+        const retryable = known.status === "analysis_failed" || known.status === "extract_failed" || (opts.retriage && known.status === "skipped_irrelevant");
+        if (!retryable) continue;
+      }
+      const c: Candidate = { path: a.url, key: a.url, format: "web", size: a.size, mtimeMs: a.modifiedMs, hash: a.hash, duplicates: [] };
+      const secret = detectSecret(a.text);
+      if (secret) { report.skippedSensitive.push({ path: c.key, reason: secret }); mark(c, "skipped_sensitive"); continue; }
+      const s = sanitize(a.text);
+      if (s.markerRatio >= 0.8) { report.skippedSensitive.push({ path: c.key, reason: "개인정보 비율 80% 이상" }); mark(c, "skipped_sensitive"); continue; }
+      if (s.text.length > config.limits.maxFileChars) { report.skippedLong.push({ path: c.key, chars: s.text.length }); mark(c, "skipped_long"); continue; }
+      const id = `f${items.length + 1}`;
+      byId.set(id, c);
+      log(`[masked web] ${c.key} ${JSON.stringify(s.counts)}`);
+      const relPath = sanitize(a.url).text;
+      items.push({ id, relPath, format: "web", modified: localDate(a.modifiedMs), text: truncateSanitized(s.text) });
+      triageById.set(id, { id, relPath, format: "web", chars: s.text.length, head: headSanitized(s.text, TRIAGE_HEAD_CHARS) });
+    }
+    log(`[time] web ms=${Date.now() - wt0} sources=${config.scanUrls.length} fetched=${webArticles.length}`);
   }
   await saveState(out, state);
   log(`[time] text ms=${Date.now() - t0} files=${pre.candidates.length}`);

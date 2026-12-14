@@ -175,7 +175,7 @@ function newSuggestions(sugg, paths) {
 /** 마법사 단계 검사: 문제 문구 목록(빈 배열 = 다음으로 갈 수 있음). 1단계는 건너뛸 수 있어 늘 통과 */
 function wizardErrors(step, w) {
   var e = [];
-  if (step === 2 && !w.folders.some(function (f) { return f.checked; })) e.push("스캔할 폴더를 하나 이상 고르세요");
+  if (step === 2 && !w.folders.some(function (f) { return f.checked; }) && !(w.urls && w.urls.length)) e.push("스캔할 폴더를 하나 이상 고르세요");
   if (step === 3) {
     if (!String(w.output || "").trim()) e.push("결과 폴더를 입력하세요");
     if ([1, 5, 20].indexOf(w.planScale) < 0) e.push("요금제를 고르세요");
@@ -193,6 +193,7 @@ function setupPayload(w) {
     // 체크를 끈 클라우드·드라이브·WSL 제안은 메인 화면에서 다시 묻지 않는다
     dismissed: w.folders.filter(function (f) { return HINT_KINDS.indexOf(f.kind) >= 0 && !f.checked; }).map(function (f) { return f.path; })
   };
+  if (w.urls && w.urls.length) out.urls = w.urls.slice();
   if (w.agent && w.agent !== "claude") out.agent = w.agent;
   return out;
 }
@@ -228,6 +229,7 @@ function pctToShare(v) {
 function settingsDiff(cur, base) {
   var out = {};
   if (JSON.stringify(cur.scanFolders) !== JSON.stringify(base.scanFolders)) out.scanFolders = cur.scanFolders.slice();
+  if (JSON.stringify(cur.scanUrls || []) !== JSON.stringify(base.scanUrls || [])) out.scanUrls = (cur.scanUrls || []).slice();
   if (cur.planScale !== base.planScale) out.planScale = cur.planScale;
   if (cur.fiveHourShare !== base.fiveHourShare) out.fiveHourShare = cur.fiveHourShare;
   var k = splitList(cur.keywords), k0 = splitList(base.keywords);

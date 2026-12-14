@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { Config, DEFAULT_FIVE_HOUR_SHARE, DEFAULT_MODELS } from "../core/schema.js";
 import { DEFAULT_AGENTS } from "../agent/agents.js";
 
-export function defaultConfig(p: { university: Config["university"]; scanFolders: string[]; agent: string }): Config {
+export function defaultConfig(p: { university: Config["university"]; scanFolders: string[]; scanUrls?: string[]; agent: string }): Config {
   return {
     schema_version: 1,
     university: p.university,
     scanFolders: p.scanFolders,
+    scanUrls: p.scanUrls ?? [],
     baselineFolder: null,
     agent: p.agent,
     agents: structuredClone(DEFAULT_AGENTS),

@@ -4,7 +4,7 @@ export const DOC_TYPES = ["과제", "보고서", "발표", "코드", "수상·�
 export const USE_FOR = ["이력서", "자소서", "포트폴리오"] as const;
 export const VALUES = ["상", "중", "하"] as const;
 export const IN_RESUME = ["반영됨", "부분반영", "미반영", "판단불가"] as const;
-export const FORMATS = ["pdf", "docx", "pptx", "doc", "ppt", "md", "txt", "hwp", "hwpx", "git"] as const;
+export const FORMATS = ["pdf", "docx", "pptx", "doc", "ppt", "md", "txt", "hwp", "hwpx", "git", "web"] as const;
 
 /** 추출 출력 상한(9.7 D). 넘치면 거부하지 않고 자른다. */
 export const EXTRACT_LIMITS = { detailLines: 2, excerpts: 1, excerptChars: 100, skills: 8, metrics: 3 } as const;
@@ -165,6 +165,7 @@ export const Config = z.object({
   schema_version: z.literal(1),
   university: z.object({ input: z.string(), keywords: z.array(z.string()) }),
   scanFolders: z.array(z.string()),
+  scanUrls: z.array(z.string()).default([]),
   baselineFolder: z.string().nullable(),
   agent: z.string(),
   agents: z.record(AgentConfig),
