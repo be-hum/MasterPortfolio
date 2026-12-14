@@ -29,17 +29,12 @@ import { refreshMaster, writeMasterFiles } from "../commands/master.js";
 import { writeFileAtomic } from "../core/atomicWrite.js";
 import { join } from "node:path";
 import {
-  chatJdWithBedrock,
-  downloadMasterFromS3,
-  isValidUserId,
-  loadCloudAddon,
-  publicCloudAddonState,
-  saveCloudAddon,
-  uploadMasterToS3,
-  type ChatMessage,
-  type ChatMode,
-  type FetchLike,
-} from "../addon/cloud.js";
+  runJdChat,
+  type JdChatMessage,
+  type JdChatMode,
+  type JdChatRequest,
+  type JdChatResponse,
+} from "../analyzer/jdChat.js";
 import { CHAIN, PROGRESS_PREFIX, SUMMARY_PREFIX, chainProgress, etaSeconds, overallProgress, type ProgressEvent } from "../core/progress.js";
 
 export type SetupDeps = {
@@ -55,9 +50,8 @@ export type SetupDeps = {
   probe?: (config: Awaited<ReturnType<typeof loadConfig>>) => Promise<AgentProbe>;
   /** 블로그·웹 링크 RSS/글 미리 확인(테스트 주입용) */
   webPreview?: (url: string) => Promise<Array<{ url: string; title?: string }>>;
-  /** 선택 클라우드/JD 챗봇 확장 모듈 테스트 주입 */
-  addonFile?: string;
-  addonFetch?: FetchLike;
+  /** 로컬 ACP / Gemini JD 챗봇 실행(테스트 주입용) */
+  jdChat?: (dir: string, req: JdChatRequest) => Promise<JdChatResponse>;
   /** Claude/Codex/Gemini OAuth 로그인 테스트 주입 */
   claudeLogin?: (agent?: SupportedAgent) => Promise<ClaudeLoginStatus & { started: boolean }>;
   claudeLoginStatus?: () => ClaudeLoginStatus;
@@ -125,21 +119,11 @@ const UiEdit = z.object({
   contribution: z.enum(CONTRIBUTIONS).nullable(), category: z.enum(CATEGORIES).nullable(),
   keywords: z.array(z.string()), outcome_keywords: z.array(z.string()), skills: z.array(z.string()), metrics: z.array(z.string()),
 }).partial().strict();
-const AddonCloudPatch = z.object({
-  enabled: z.boolean(),
-  apiBaseUrl: z.string().min(1).max(500),
-  userId: z.string().refine(isValidUserId, "유효하지 않은 사용자 ID입니다 (영문·숫자·._-, 최대 64자, '..' 불가)."),
-  apiKey: z.string().max(500),
-  encryptionKey: z.string().max(500),
-  regenerateUserId: z.boolean(),
-}).partial().strict();
-const AddonSyncBody = z.object({ action: z.enum(["upload", "download"]) }).strict();
-const AddonChatBody = z.object({
+const JdChatBody = z.object({
   jdText: z.string().max(100_000).optional(),
   question: z.string().max(20_000).optional(),
   messages: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().min(1).max(100_000) })).max(50).optional(),
   mode: z.enum(["fast", "reasoning"]).optional(),
-  syncFirst: z.boolean().optional(),
 }).strict();
 
 class HttpError extends Error { constructor(public status: number, msg: string, public extra: Record<string, unknown> = {}) { super(msg); } }
@@ -455,9 +439,6 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       }
       return send(res, 200, { ok: true, agent: await probeCache });
     }
-    if (path === "/api/addon/cloud" && method === "GET") {
-      return send(res, 200, { ok: true, ...publicCloudAddonState(loadCloudAddon(sd.addonFile)) });
-    }
     if (path === "/api/settings" && method === "GET") {
       const dir = cur();
       const c = await loadConfig(dir);
@@ -595,60 +576,23 @@ export async function startUiServer(o: UiServerOptions): Promise<{ loginUrl(): s
       job.stopped = true; killTree(job.child);
       return send(res, 200, { ok: true, job: jobState() });
     }
-    if (path === "/api/addon/cloud") return serial(async () => {
-      if (job?.running) throw busyErr();
-      const parsed = AddonCloudPatch.safeParse(b);
-      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? "클라우드 설정 값이 올바르지 않습니다.");
-      try {
-        const next = saveCloudAddon(parsed.data, sd.addonFile);
-        return send(res, 200, { ok: true, ...publicCloudAddonState(next) });
-      } catch (e) {
-        throw new HttpError(400, e instanceof Error ? e.message : String(e));
-      }
-    });
-    if (path === "/api/addon/s3-sync") return serial(async () => {
+    if (path === "/api/jd-chat") return serial(async () => {
       const dir = cur();
       if (job?.running) throw busyErr();
-      const cfg = loadCloudAddon(sd.addonFile);
-      if (!cfg.enabled) throw new HttpError(409, "클라우드 · JD 챗봇 기능이 꺼져 있습니다. 설정에서 먼저 켜세요.");
-      const parsed = AddonSyncBody.safeParse(b);
-      if (!parsed.success) throw new HttpError(400, "action은 upload 또는 download여야 합니다.");
-      if (parsed.data.action === "upload") {
-        const { count, jsonPath } = await writeMasterFiles(dir);
-        const raw = await readFile(jsonPath, "utf8");
-        const up = await uploadMasterToS3(cfg, raw, sd.addonFetch);
-        return send(res, 200, { ok: true, action: "upload", count, ...up });
-      }
-      const dl = await downloadMasterFromS3(cfg, sd.addonFetch);
-      await writeFileAtomic(join(dir, "master-record.json"), dl.raw.endsWith("\n") ? dl.raw : `${dl.raw}\n`);
-      return send(res, 200, { ok: true, action: "download", bucket: dl.bucket, key: dl.key, bytes: Buffer.byteLength(dl.raw, "utf8"), data: dl.data });
-    });
-    if (path === "/api/addon/jd-chat") return serial(async () => {
-      const dir = cur();
-      if (job?.running) throw busyErr();
-      const cfg = loadCloudAddon(sd.addonFile);
-      if (!cfg.enabled) throw new HttpError(409, "클라우드 · JD 챗봇 기능이 꺼져 있습니다. 설정에서 먼저 켜세요.");
-      const parsed = AddonChatBody.safeParse(b);
+      const parsed = JdChatBody.safeParse(b);
       if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? "요청 형식이 올바르지 않습니다.");
       const d = parsed.data;
       if (!d.jdText?.trim() && !d.question?.trim() && (!d.messages || !d.messages.length)) {
         throw new HttpError(400, "채용 공고(JD) 또는 질문을 입력하세요.");
       }
       try {
-        let syncedKey: string | null = null;
-        if (d.syncFirst) {
-          const { jsonPath } = await writeMasterFiles(dir);
-          const raw = await readFile(jsonPath, "utf8");
-          const up = await uploadMasterToS3(cfg, raw, sd.addonFetch);
-          syncedKey = up.key;
-        }
-        const reply = await chatJdWithBedrock(cfg, {
+        const reply = await (sd.jdChat ?? runJdChat)(dir, {
           jdText: d.jdText,
           question: d.question,
-          messages: d.messages as ChatMessage[] | undefined,
-          mode: d.mode as ChatMode | undefined,
-        }, sd.addonFetch);
-        return send(res, 200, { ok: true, syncedKey, userId: cfg.userId, ...reply });
+          messages: d.messages as JdChatMessage[] | undefined,
+          mode: d.mode as JdChatMode | undefined,
+        });
+        return send(res, 200, { ok: true, ...reply });
       } catch (e) {
         throw new HttpError(502, e instanceof Error ? e.message : String(e));
       }

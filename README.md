@@ -1,13 +1,13 @@
 # MasterPortfolio
 
-내 PC에 흩어진 과제·보고서·발표자료·코드에서 **이력서·포트폴리오에 쓸 경험을 찾아 정리**하는 프로그램입니다.
-이미 구독 중인 Claude Code로 분석하고, 결과는 내 PC에 Markdown·HTML로 남습니다.
+내 PC에 흩어진 과제·보고서·발표자료·코드·개인 블로그 글에서 **이력서·포트폴리오에 쓸 경험을 찾아 정리**하는 프로그램입니다.
+이미 구독 중인 Claude Code · Codex(ChatGPT) 또는 Google Gemini API 키로 분석하고, JD 맞춤 챗봇까지 **외부 서버 저장 없이 100% 내 PC에서** 완결됩니다.
 
 ## 무엇을 해 주나
 
 | 단계 | 하는 일 |
 |---|---|
-| **자료 찾기** | 고른 폴더(문서·다운로드·OneDrive·프로젝트 폴더·다른 드라이브 등)를 훑어 PDF·DOCX·PPTX·HWPX·MD·TXT를 찾습니다. 새 파일을 분석하고, 원본이 바뀐 파일은 알려 주기만 합니다(다시 분석은 다음 버전). 한글에서 내보낸 한글 PDF도 읽습니다. **HWP(.hwp)는 위치만 지원**합니다(아래 '지원 형식'). |
+| **자료 찾기** | 고른 폴더(문서·다운로드·OneDrive·프로젝트 폴더·다른 드라이브 등)의 PDF·DOCX·PPTX·HWPX·MD·TXT와 **개인 블로그·웹 링크(RSS/Atom/Sitemap/글 URL)**를 함께 수집합니다. 한글에서 내보낸 한글 PDF도 읽습니다. **HWP(.hwp)는 위치만 지원**합니다(아래 '지원 형식'). |
 | **폴더 정리** | 폴더 이름과 파일 이름 예시만 보고 이력서와 무관한 폴더(강의자료·생성물·남의 코드 등)를 거릅니다. 애매한 폴더는 사용자에게 묻습니다. |
 | **파일 카드** | 파일마다 요약·기간·역할·기술·정량 성과를 담은 카드를 만들고, 이력서 가치를 상·중·하로 판정합니다. |
 | **경험 묶기** | 같은 프로젝트·활동에서 나온 카드(보고서·발표·코드)를 하나의 **경험 카드**로 묶고, 이력서에 필요한데 빠진 사실을 묻는 질문을 만듭니다. |
@@ -20,6 +20,7 @@
 | 형식 | 지원 |
 |---|---|
 | PDF · DOCX · PPTX · **HWPX** · MD · TXT | 내용까지 분석(카드·판정·경험 묶기) |
+| **개인 블로그 · 웹 링크** (RSS / URL) | RSS/Atom/Sitemap/HTML 본문 수집 후 함께 분석·경험 통합 |
 | **HWP**(옛 한글 형식 `.hwp`) | **위치만 지원.** 파일이 어디 있는지는 보고서에 남지만, 내용(제목·요약·성과 등)은 분석하지 않습니다. 한글에서 HWPX나 PDF로 저장해 두면 다음 스캔에서 분석합니다. |
 | DOC · PPT(옛 Office 형식) | 위치만 지원. DOCX·PPTX·PDF로 저장하면 분석합니다. |
 | 그 밖의 형식(이미지·압축 파일 등) | 개수만 셉니다. |
@@ -32,8 +33,8 @@ MasterPortfolio는 **내 PC에서 도는 웹 앱**입니다. 실행하면 창 �
 
 - **홈**: 포트폴리오 완성도(채택한 경험의 기간·수행 방식·STAR·키워드가 채워진 정도), 다음 할 일(결정 대기·답변 대기·반영 대기), [한 번에 정리], 분류별 경험 수, 최근 경험 카드.
 - **경험**: 경험 카드 격자. 카드마다 제목·기간·수행 방식·**경험 키워드**(무엇을 했나)·**성과 키워드**(무엇을 이뤘나)·질문 수. 왼쪽에 할 일, 분류 목차, 분류별·연도별 보기, 상태·수행 방식 필터. 카드를 누르면 오른쪽 상세 창에서 결정·질문 답변·편집·근거 파일을 봅니다.
-- **마스터**: 채택한 경험을 분류·최신순으로 정리한 Master Record 미리보기와 인쇄·PDF. 결과 폴더의 `master.md`·`master.html`·`master-record.json`은 채택·답변·편집할 때마다 자동으로 최신이 됩니다. (선택 확장 기능을 켜면 **S3 업로드 / 내려받기**도 표시됩니다.)
-- **JD 챗봇 (선택 기능)**: 기본값은 꺼져 있으며(100% 로컬 전용), 필요할 때 [로그인 없이 켜기] 또는 ⚙ 설정에서 켜면 PC별 익명 ID로 S3 동기화 및 **Amazon Bedrock JD 분석 챗봇**을 바로 사용할 수 있습니다.
+- **마스터**: HR 10초 스크리닝용 상단 요약(분류별 경험 수 · 주요 보유 기술 Top 12)과 함께 분류·최신순으로 정리된 Master Record 미리보기·인쇄·PDF. 결과 폴더의 `master.md`·`master.html`·`master-record.json`은 채택·답변·편집할 때마다 자동으로 최신이 됩니다.
+- **JD 챗봇**: 로컬 `master-record.json`을 바탕으로 현재 설정한 AI(Claude Code · Codex · Gemini API)가 채용 공고(JD) 분석 · STAR 경험 매칭 · 자기소개서 강조 포인트 · 예상 면접 질문을 바로 생성합니다. 외부 서버나 AWS 계정 없이 이 PC에서 동작합니다.
 - **도움말**: 사용 순서, 지원 형식, 자주 묻는 질문, 문제 해결.
 - **작업 바**(모든 화면 아래): **한 번에 정리**(스캔 → 묶기 → 반영 → 키워드 → master를 차례로, 중간에 실패·중지하면 거기서 멈춤) · 새 자료 스캔 · 경험 묶기 · 반영 실행 · 키워드 만들기 · master 다시 만들기 · 종료.
   실행 중에는 **단계·전체 진행률·남은 시간**과 **[중지]**(에이전트까지 함께 멈추고, 만든 카드는 남아 다음 실행에서 이어 함), 탭 제목에 진행률이 보이고, 끝나면 운영체제 알림과 **결과 요약**(예: `새 카드 12개 · 판정 12개`)을 보여 줍니다.
@@ -59,7 +60,9 @@ MasterPortfolio는 **내 PC에서 도는 웹 앱**입니다. 실행하면 창 �
 | Windows 10/11 (x64) | 압축 해제 → `install.cmd`(바탕화면·시작 메뉴 바로가기) 또는 `MasterPortfolio.cmd` |
 | macOS (Apple Silicon·Intel) | 압축 해제 → `MasterPortfolio.command` (처음엔 Control-클릭 → 열기) |
 
-**필요한 것**: [Claude Code](https://claude.com/claude-code) 설치와 로그인(그 PC에서 `claude`를 한 번 실행해 로그인), 인터넷 연결.
+**필요한 것**: 인터넷 연결 + 아래 AI 중 1개 선택(온보딩 화면에서 바로 설정):
+- **Claude Code** / **Codex**: 전역 CLI를 따로 설치하지 않아도 내장 ACP 어댑터로 브라우저 원클릭 로그인 지원 (인증 코드 붙여넣기도 화면에서 지원)
+- **Gemini API**: Google AI Studio API 키 입력 (`~/.masterportfolio/gemini-key` `0600` 저장)
 
 처음 실행하면 브라우저에 **처음 화면**이 열립니다: 하는 일과 개인정보·사용량 소개 → **Claude Code 준비**(설치·로그인을 자동으로 확인하고, 안 돼 있으면 운영체제별 설치 명령과 로그인 방법을 보여 줌) → 대학명 → 스캔할 폴더(문서·다운로드·바탕 화면 기본 체크, OneDrive·다른 드라이브 제안, WSL이 있으면 홈 안의 projects·portfolio 같은 폴더를 찾아 체크하고 알림, [폴더 선택]으로 추가) → Claude 요금제·결과 폴더 → 환경 점검 → **[첫 정리 시작]** 순서로 진행하고, 그다음부터는 바로 홈 화면이 열립니다. 이미 결과가 있는 폴더를 고르면 덮어쓰지 않고 그대로 이어 씁니다.
 
@@ -80,31 +83,12 @@ mp master     master.md·master.html·master-record.json 생성(LLM 없음)
 mp doctor     환경 점검
 ```
 
-## 선택 확장 모듈 (AWS S3 동기화 & JD 챗봇)
+## JD 챗봇 & 개인 블로그 연동 (`1.0.0`)
 
-MasterPortfolio 본체(`mp`)는 **AWS 계정 없이 100% 로컬에서 동작**하며, 로컬에 `master-record.json`을 생성합니다.
-AWS S3 백업/동기화 및 Amazon Bedrock 기반 JD 챗봇은 본체와 완전히 분리된 별도 독립 모듈로 제공됩니다:
+- **로컬 ACP · Gemini JD 챗봇**: S3 업로드나 별도 백엔드 없이, 화면 위 **JD 챗봇** 탭에서 로컬 `master-record.json`과 선택된 AI(`Claude Code` · `Codex` · `Gemini API`)를 바로 연결해 채용 공고 맞춤 분석 및 다중 턴 후속 질의응답을 수행합니다(`빠른 분석` / `정밀 추론` 모델 선택 지원).
+- **개인 블로그 RSS 연동**: 처음 설정이나 **⚙ 설정 → 개인 블로그 · 웹 링크 (선택)**에 블로그 주소(예: `https://computudy-note.is-a.dev`, Velog `@handle`, Tistory 등)를 추가하면 RSS/Atom/Sitemap으로 글을 수집해 로컬 자료와 함께 경험 카드로 묶어 줍니다.
 
-- **[apps/s3-sync/](apps/s3-sync/README.md)** (`mp-sync`): 로컬 `master-record.json`을 API Gateway Presigned URL로 S3(`users/<user_id>/master-record.json`)에 업로드·다운로드 (선택적 `AES-256-GCM` 암호화 지원)
-- **[apps/jd-chatbot/](apps/jd-chatbot/README.md)** (`jd-chat`): S3의 `master-record.json`을 기반으로 Amazon Bedrock Converse API(Prompt Caching 포함)로 채용 공고(JD) 분석·STAR 매칭·자소서/면접 질문을 생성하는 독립 CLI · 웹 UI(`127.0.0.1:4328`)
-- **[infra/](infra/provision.sh)**: 선택 확장 모듈용 AWS S3 · API Gateway · Lambda 2종 프로비저닝 및 공개(로그인 없는) 접근 설정 스크립트([infra/configure-public.sh](infra/configure-public.sh))
-
-### 메인 웹 UI에서 바로 켜기 (`mp start`)
-1. `mp start`(또는 실행 파일)로 웹 UI를 연 뒤 **JD 챗봇** 탭 또는 **⚙ 설정 → 클라우드 동기화 · AI JD 챗봇 (선택)**에서 **[로그인 없이 켜기]**를 선택합니다.
-2. 별도 `.env`나 회원가입 없이 PC별 익명 ID(`u-...`)가 자동 생성되어 S3 업로드/내려받기와 Bedrock JD 분석 챗봇을 바로 사용할 수 있습니다.
-
-### 독립 CLI로 실행하기
-```bash
-# 1) S3 동기화 (apps/s3-sync) — .env 없이도 익명 ID로 기본 서버에 업로드/다운로드 가능
-cd apps/s3-sync && npm run build
-node dist/src/cli.js          # 업로드 (--pull 로 내려받기)
-
-# 2) JD 챗봇 (apps/jd-chatbot) — .env 없이도 익명 ID로 바로 대화 가능
-cd ../jd-chatbot && npm run build
-node dist/src/cli.js          # 대화형 CLI (--jd <파일> --mode fast|reasoning --once)
-npm start                     # 독립 웹 UI (http://127.0.0.1:4328)
-```
-*(직접 배포한 AWS 서버를 쓰려면 각 모듈에 `cp .env.example .env` 후 `MP_API_BASE_URL` 등을 입력하거나 웹 UI 설정의 '고급 연결 설정'에서 변경하세요.)*
+*(참고: AWS 수업 과제용 독립 모듈 아카이브는 `apps/s3-sync`, `apps/jd-chatbot`, `infra/`에 분리 보관되어 있으며 `MasterPortfolio 1.0.0` 본체는 AWS 없이 완전히 독립 동작합니다.)*
 
 ## 개발
 

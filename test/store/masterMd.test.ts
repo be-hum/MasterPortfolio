@@ -22,6 +22,8 @@ describe("renderMaster (11.3)", () => {
       exp("발표", { type: "발표", category: "연구" }, false),
     ], new Map([["files/a.md", "캡스톤 보고서"], ["files/gone.md", null]]));
     expect(md).toContain("자동 생성");
+    expect(md).toContain("- 채택된 경험: 총 3개 (프로젝트 2 · 연구 1)");
+    expect(md).toContain("- 주요 보유 기술: Python");
     expect(md.indexOf("## 프로젝트")).toBeLessThan(md.indexOf("## 연구"));
     expect(md.indexOf("### 최근")).toBeLessThan(md.indexOf("### 오래된"));
     expect(md).not.toContain("보류됨");

@@ -61,10 +61,37 @@ export function toItem(e: LoadedExperience, category: Category, fileTitles: Map<
   };
 }
 
+/** HR 10초 스크리닝용 상단 요약: 분류별 경험 수와 빈도순 보유 기술 상위 12개 */
+export function summarizeMasterView(view: MasterView): { categoryCounts: { category: Category; count: number }[]; topSkills: string[] } {
+  const categoryCounts = view.groups.map((g) => ({ category: g.category, count: g.items.length }));
+  const skillCount = new Map<string, { label: string; n: number }>();
+  for (const g of view.groups) {
+    for (const item of g.items) {
+      for (const raw of item.skills) {
+        const clean = raw.trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        const prev = skillCount.get(key);
+        if (prev) prev.n++;
+        else skillCount.set(key, { label: clean, n: 1 });
+      }
+    }
+  }
+  const topSkills = [...skillCount.values()]
+    .sort((a, b) => b.n - a.n || a.label.localeCompare(b.label))
+    .slice(0, 12)
+    .map((x) => x.label);
+  return { categoryCounts, topSkills };
+}
+
 export function renderMaster(exps: LoadedExperience[], fileTitles: Map<string, string | null>): string {
   const view = buildMasterView(exps, fileTitles);
   const lines = ["# Master Record", "", "> 자동 생성 — 화면에서 채택·답변·편집할 때마다 다시 만들어집니다. 직접 고치지 말고 화면(또는 experiences/의 경험 카드)에서 수정하세요.", ""];
   if (!view.total) return [...lines, "채택된 경험이 없습니다. MasterPortfolio 화면에서 경험을 [채택]하면 이 파일에 자동으로 들어갑니다(명령줄: `mp review`).", ""].join("\n");
+  const sum = summarizeMasterView(view);
+  lines.push(`- 채택된 경험: 총 ${view.total}개 (${sum.categoryCounts.map((c) => `${c.category} ${c.count}`).join(" · ")})`);
+  if (sum.topSkills.length) lines.push(`- 주요 보유 기술: ${sum.topSkills.map(esc).join(", ")}`);
+  lines.push("");
   for (const { category, items } of view.groups) {
     lines.push(`## ${category}`, "");
     for (const i of items) {

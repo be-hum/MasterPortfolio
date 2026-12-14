@@ -413,7 +413,7 @@ var S = {
   view: "category", statuses: DEFAULT_STATUSES ? DEFAULT_STATUSES.slice() : null, contribs: [], q: "", todo: null,
   sel: null, open: null, order: [], activeG: null, checked: {}, skipped: {}, drafts: {},
   editing: false, form: null, form0: null, fileView: null, showLog: false, polling: false, menu: false,
-  cloud: null, cloudBusy: false, chatMsgs: [], chatMode: "fast", chatSync: true, chatBusy: false, chatJd: "", chatQ: "",
+  chatMsgs: [], chatMode: "fast", chatBusy: false, chatJd: "", chatQ: "",
   claudeLogin: null, agentName: "claude", loginCode: "",
   route: LIVE ? null : "exp"
 };
@@ -480,7 +480,7 @@ function load() {
       S.error = null; S.exps = r.json.experiences || []; S.output = r.json.output || ""; S.job = r.json.job || null; S.lastScan = r.json.lastScan || null; S.scopeQuestions = r.json.scopeQuestions || 0;
       if (r.json.agent) S.agentName = r.json.agent;
       if (busy()) ensurePoll();
-      if (!S.hintsAsked) { S.hintsAsked = true; fetchHints(); fetchAgent(false); fetchCloudStatus(); }
+      if (!S.hintsAsked) { S.hintsAsked = true; fetchHints(); fetchAgent(false); }
     }
     renderPrint(); render();
     if (S.settings) renderSettings(); // 작업이 끝나면 저장·초기화 버튼을 다시 켠다
@@ -1277,6 +1277,25 @@ function buildDoc(D) {
   var ad = S.exps.filter(function (e) { return e.review === "adopted"; });
   D.appendChild(el("h1", { text: "Master Record" }));
   D.appendChild(el("p", { class: "pd-sub", text: "채택한 경험 " + ad.length + "개" + (S.generatedAt ? " · " + S.generatedAt + " 생성" : "") }));
+  if (ad.length) {
+    var groups = groupList(ad, "category");
+    var catSummary = groups.map(function (g) { return g.label + " " + g.items.length; }).join(" · ");
+    var skillMap = {}, skillList = [];
+    ad.forEach(function (e) {
+      (e.skills || []).forEach(function (sk) {
+        var clean = String(sk || "").trim(); if (!clean) return;
+        var k = clean.toLowerCase();
+        if (!skillMap[k]) { skillMap[k] = { label: clean, n: 0 }; skillList.push(skillMap[k]); }
+        skillMap[k].n++;
+      });
+    });
+    skillList.sort(function (a, b) { return b.n - a.n || a.label.localeCompare(b.label); });
+    var topSkills = skillList.slice(0, 12).map(function (x) { return x.label; });
+    D.appendChild(el("div", { class: "panel-card", style: "margin:8px 0 18px;padding:12px 16px" }, [
+      el("p", { style: "margin:0 0 4px;font-size:13px", text: "요약: " + catSummary }),
+      topSkills.length ? el("p", { style: "margin:0;font-size:13px;color:var(--muted)", text: "주요 기술: " + topSkills.join(", ") }) : null
+    ]));
+  }
   groupList(ad, "category").forEach(function (g) {
     D.appendChild(el("h2", { text: g.label }));
     g.items.forEach(function (e) {
@@ -1411,6 +1430,7 @@ function helpView() {
       el("thead", {}, [el("tr", {}, [el("th", { text: "형식" }), el("th", { text: "지원" })])]),
       el("tbody", {}, [
         ["PDF · DOCX · PPTX · HWPX · MD · TXT", "내용까지 분석"],
+        ["개인 블로그 · 웹 링크 (RSS / URL)", "RSS/Atom/HTML 본문 수집 후 함께 분석·경험 통합"],
         ["HWP(옛 한글 .hwp)", "위치만 지원. 내용은 분석하지 않고 보고서에 위치만 남깁니다. 한글에서 HWPX나 PDF로 저장하면 분석합니다."],
         ["DOC · PPT(옛 Office)", "위치만 지원. DOCX·PPTX·PDF로 저장하면 분석합니다."],
         ["그 밖(이미지·압축 파일 등)", "개수만 셉니다."]
@@ -1433,34 +1453,8 @@ function helpView() {
     ])
   ])];
 }
-function fetchCloudStatus() {
-  return api("GET", "/api/addon/cloud").then(function (r) {
-    if (r.ok && r.json) S.cloud = r.json;
-    if (S.route === "master" || S.route === "chat") renderView();
-    if (S.settings) renderSettings();
-  }, function () { /* 선택 모듈 상태 조회 실패는 무시 */ });
-}
-function updateCloudAddon(patch, done) {
-  api("POST", "/api/addon/cloud", patch).then(function (r) {
-    if (!r.ok) { toast(errMsg(r), "err"); if (done) done(false); return; }
-    S.cloud = r.json;
-    if (S.route === "master" || S.route === "chat") renderView();
-    if (done) done(true);
-  }, function () { netErr(); if (done) done(false); });
-}
-function syncCloud(action) {
-  if (S.cloudBusy) return;
-  S.cloudBusy = true; renderView();
-  api("POST", "/api/addon/s3-sync", { action: action }).then(function (r) {
-    S.cloudBusy = false;
-    if (!r.ok) { toast(errMsg(r), "err"); renderView(); return; }
-    var d = r.json || {};
-    toast(action === "upload" ? "S3 업로드 완료 (" + d.key + ")" : "S3 내려받기 완료 (" + d.key + ")");
-    renderView();
-  }, function () { S.cloudBusy = false; netErr(); renderView(); });
-}
 function sendChat() {
-  if (S.chatBusy || !S.cloud || !S.cloud.enabled) return;
+  if (S.chatBusy) return;
   var first = !S.chatMsgs.length, jd = first ? S.chatJd.trim() : "", q = S.chatQ.trim();
   if (first && !jd && !q) { toast("채용 공고(JD) 또는 질문을 입력하세요", "err"); return; }
   if (!first && !q) { toast("후속 질문을 입력하세요", "err"); return; }
@@ -1468,50 +1462,36 @@ function sendChat() {
   S.chatMsgs.push({ role: "user", text: [jd ? "[채용 공고(JD)]\n" + jd : "", q].filter(Boolean).join("\n\n") });
   if (first) S.chatJd = ""; S.chatQ = "";
   S.chatBusy = true; renderView();
-  api("POST", "/api/addon/jd-chat", {
-    jdText: jd || undefined, question: q || undefined, messages: hist, mode: S.chatMode, syncFirst: first && S.chatSync
+  api("POST", "/api/jd-chat", {
+    jdText: jd || undefined, question: q || undefined, messages: hist, mode: S.chatMode
   }).then(function (r) {
     S.chatBusy = false;
     if (!r.ok) { toast(errMsg(r), "err"); renderView(); return; }
     var d = r.json || {};
-    S.chatMsgs.push({ role: "assistant", text: d.reply || "", model: d.model_id, usage: d.usage });
+    S.chatMsgs.push({ role: "assistant", text: d.reply || "", model: (d.agent ? d.agent + " · " : "") + (d.model || ""), usage: d.usage });
     renderView();
   }, function () { S.chatBusy = false; netErr(); renderView(); });
 }
 function chatView() {
-  var c = S.cloud;
-  var head = el("div", { class: "doc-bar" }, [
-    el("h1", { class: "h2", style: "margin:0;font-size:20px", text: "AI JD 챗봇 (선택 기능)" }),
-    el("span", { class: "grow" }),
-    c && c.enabled ? el("select", { "aria-label": "모델 모드", value: S.chatMode, onchange: function (ev) { S.chatMode = ev.target.value; } }, [
-      el("option", { value: "fast", text: "빠름 (Nova Lite)" }),
-      el("option", { value: "reasoning", text: "정밀 추론 (Claude Sonnet)" })
-    ]) : null,
-    c && c.enabled ? el("button", { type: "button", class: "btn", "data-k": "chat:reset", disabled: S.chatBusy || !S.chatMsgs.length,
-      onclick: function () { S.chatMsgs = []; renderView(); }, text: "새 대화" }) : null,
-    c && c.enabled ? el("button", { type: "button", class: "btn ghost", "data-k": "chat:disable", disabled: S.chatBusy || busy(),
-      onclick: function () { updateCloudAddon({ enabled: false }, function (ok) { if (ok) toast("클라우드 · JD 챗봇 기능을 껐습니다"); }); }, text: "기능 끄기" }) : null
-  ]);
-  if (!c) return [head, el("p", { class: "muted", style: "max-width:820px;margin:0 auto", text: "상태를 불러오는 중…" })];
-  if (!c.enabled) {
-    return [head, el("section", { class: "panel-card", style: "max-width:820px;margin:0 auto" }, [
-      el("h2", { class: "h2", text: "로그인 없이 AI JD 맞춤 분석 시작하기" }),
-      el("p", { class: "lede", text: "별도의 AWS 계정이나 회원가입 없이, 채택된 Master Record를 기반으로 채용 공고(JD) 분석 · STAR 경험 매칭 · 자기소개서 초안 · 압박 면접 질문을 생성합니다." }),
-      el("p", { class: "muted small", text: "켜면 이 PC 전용 익명 ID(" + c.userId + ")로 S3 경로가 분리되며, 분석 시 채택된 경험 요약과 JD 본문만 AWS 서버로 전송됩니다. 원하지 않으면 ⚙ 설정에서 언제든 끌 수 있습니다." }),
-      el("div", { class: "hero-btns" }, [
-        el("button", { type: "button", class: "btn primary", "data-k": "chat:enable", disabled: busy(),
-          onclick: function () { updateCloudAddon({ enabled: true }, function (ok) { if (ok) toast("AI JD 챗봇이 켜졌습니다"); }); }, text: "로그인 없이 켜기" }),
-        el("button", { type: "button", class: "btn", "data-k": "chat:settings", onclick: openSettings, text: "⚙ 설정에서 보기" })
-      ])
-    ])];
-  }
   var ad = S.exps.filter(function (e) { return e.review === "adopted"; });
+  var head = el("div", { class: "doc-bar" }, [
+    el("h1", { class: "h2", style: "margin:0;font-size:20px", text: "AI JD 챗봇 (" + mainAgentLabel() + ")" }),
+    el("span", { class: "grow" }),
+    el("select", { "aria-label": "모델 모드", value: S.chatMode, onchange: function (ev) { S.chatMode = ev.target.value; } }, [
+      el("option", { value: "fast", text: "빠른 분석 (경량 모델)" }),
+      el("option", { value: "reasoning", text: "정밀 추론 (고성능 모델)" })
+    ]),
+    el("button", { type: "button", class: "btn", "data-k": "chat:reset", disabled: S.chatBusy || !S.chatMsgs.length,
+      onclick: function () { S.chatMsgs = []; renderView(); }, text: "새 대화" })
+  ]);
   var logKids = !S.chatMsgs.length
-    ? [el("p", { class: "muted", style: "margin:0", text: "채택된 경험 " + ad.length + "개(익명 ID: " + c.userId + ")를 바탕으로 채용 공고(JD)를 분석합니다. 아래에 JD를 붙여넣거나 .txt/.md 파일을 불러오세요." })]
+    ? [el("p", { class: "muted", style: "margin:0", text: "로컬 Master Record(채택된 경험 " + ad.length + "개)와 " + mainAgentLabel() + "를 직접 연결해 채용 공고(JD)를 분석합니다. 외부 업로드 없이 이 PC에서 바로 실행됩니다." })]
     : S.chatMsgs.map(function (m) {
         var meta = m.role === "assistant" && m.usage
-          ? el("div", { class: "cmsg-meta", text: (m.model || "") + " · 입력 " + m.usage.inputTokens + " · 출력 " + m.usage.outputTokens + " · 캐시 적중 " + m.usage.cacheReadInputTokens })
-          : null;
+          ? el("div", { class: "cmsg-meta", text: (m.model ? m.model + " · " : "") + "입력 " + (m.usage.inputTokens || 0) + " · 출력 " + (m.usage.outputTokens || 0) })
+          : m.role === "assistant" && m.model
+            ? el("div", { class: "cmsg-meta", text: m.model })
+            : null;
         return el("div", { class: "cmsg " + m.role }, [el("div", { text: m.text }), meta]);
       });
   var first = !S.chatMsgs.length;
@@ -1528,10 +1508,6 @@ function chatView() {
       el("textarea", { "data-k": "chat:q", style: "min-height:56px", placeholder: first ? "추가 요청사항(선택)" : "후속 질문을 입력하세요 (예: 1번 면접 질문 모범 답안 작성해 줘)…", value: S.chatQ, oninput: function (ev) { S.chatQ = ev.target.value; } }),
       el("div", { class: "inline" }, [
         first ? el("button", { type: "button", class: "btn", "data-k": "chat:file", disabled: S.chatBusy, onclick: function () { fileIn.click(); }, text: "JD 파일 불러오기" }) : null,
-        first ? el("label", { class: "ck", style: "margin-left:4px" }, [
-          el("input", { type: "checkbox", "data-k": "chat:sync", checked: !!S.chatSync, onchange: function (ev) { S.chatSync = ev.target.checked; } }),
-          el("span", { class: "muted small", text: "최신 Master Record S3 반영 후 분석" })
-        ]) : null,
         el("span", { class: "grow" }),
         el("button", { type: "button", class: "btn primary", "data-k": "chat:send", disabled: S.chatBusy || busy(), onclick: sendChat, text: S.chatBusy ? "분석 중…" : (first ? "JD 분석 요청" : "질문 보내기") })
       ])
@@ -1541,19 +1517,16 @@ function chatView() {
 function masterView() {
   var ad = S.exps.filter(function (e) { return e.review === "adopted"; });
   var path = S.output ? S.output.replace(/[\\/]+$/, "") + (S.output.indexOf("\\") >= 0 ? "\\" : "/") + "master.html" : "master.html";
-  var c = S.cloud, cloudOn = !!(c && c.enabled);
   var bar = el("div", { class: "doc-bar" }, [
     el("h1", { class: "h2", style: "margin:0;font-size:20px", text: "Master Record" }),
     el("span", { class: "grow" }),
-    cloudOn ? el("button", { type: "button", class: "btn", "data-k": "master:sync-up", disabled: S.cloudBusy || busy(), title: "익명 ID: " + c.userId, onclick: function () { syncCloud("upload"); }, text: S.cloudBusy ? "동기화 중…" : "S3 업로드" }) : null,
-    cloudOn ? el("button", { type: "button", class: "btn", "data-k": "master:sync-down", disabled: S.cloudBusy || busy(), title: "익명 ID: " + c.userId, onclick: function () { syncCloud("download"); }, text: "S3 내려받기" }) : null,
     el("button", { type: "button", class: "btn", "data-k": "master:copy", title: path, onclick: function (ev) { copy(path, ev.currentTarget); }, text: "master.html 위치 복사" }),
     el("button", { type: "button", class: "btn primary", "data-k": "master:print", disabled: !ad.length, onclick: function () { window.print(); }, text: "인쇄·PDF" })
   ]);
   if (!ad.length) return [bar, emptyBox("채택한 경험이 없습니다", "경험 화면에서 이력서에 쓸 경험을 [채택]하면 여기에 Master Record가 만들어집니다.")];
   var D = el("article", { class: "doc", "aria-label": "Master Record 미리보기" });
   buildDoc(D);
-  return [bar, el("p", { class: "muted small", style: "max-width:820px;margin:0 auto 10px", text: "채택·답변·편집할 때마다 결과 폴더의 master.md·master.html·master-record.json도 자동으로 다시 만들어집니다." + (cloudOn ? " · 익명 S3 ID: " + c.userId : "") }), D];
+  return [bar, el("p", { class: "muted small", style: "max-width:820px;margin:0 auto 10px", text: "채택·답변·편집할 때마다 결과 폴더의 master.md·master.html·master-record.json도 자동으로 다시 만들어집니다." }), D];
 }
 /* ---------- 키보드·초기화 ---------- */
 function editable(t) { return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable); }

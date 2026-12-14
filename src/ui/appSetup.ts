@@ -713,13 +713,11 @@ function openSettings() {
   if (S.settings) return;
   ST = { data: null, err: null, form: null, base: null, pct: "", pathIn: "", urlIn: "", urlPreview: {}, sugg: null, suggBusy: false, scopeQ: "", confirm: null,
     checks: null, checking: false, saving: false, errs: [], picking: null, pickMsg: null, leave: false,
-    geminiKey: "", geminiSaving: false,
-    cloudUrl: "", cloudUser: "", cloudApiKey: "", cloudEncKey: "", cloudSaving: false };
+    geminiKey: "", geminiSaving: false };
   S.settings = true; closeMenu();
   $("app").inert = true; $("topnav").inert = true; $("settings").hidden = false;
   renderSettings();
   fetchSettings(true, true);
-  fetchCloudStatus();
 }
 function fetchSettings(resetForm, focus) {
   return api("GET", "/api/settings").then(function (r) {
@@ -836,7 +834,7 @@ function renderSettings() {
         : [el("p", { class: "muted", text: "불러오는 중…" })]));
       return;
     }
-    [setQuestions(), setAgent(), setFolders(), setUrls(), setPlan(), setKeywords(), setScope(), setCloud(), setOutput(), setCheck()].forEach(function (c) { if (c) inner.appendChild(c); });
+    [setQuestions(), setAgent(), setFolders(), setUrls(), setPlan(), setKeywords(), setScope(), setOutput(), setCheck()].forEach(function (c) { if (c) inner.appendChild(c); });
     if (ST.focusQ) { ST.focusQ = false; setTimeout(function () { var h = $("set-h-q"); if (h) { h.scrollIntoView({ block: "start" }); var b = document.querySelector('[data-k^="set:qa:"]'); if (b) b.focus({ preventScroll: true }); } }, 0); }
   });
 }
@@ -1026,64 +1024,6 @@ function setScope() {
     kids.push(box);
   }
   return card("set-h-s", "폴더 범위 판단", "스캔할 때 폴더마다 포함·제외를 정해 둔 기록입니다. 초기화하면 그 경로와 하위 판단이 지워지고 다음 스캔에서 다시 판단합니다.", kids);
-}
-function setCloud() {
-  var c = S.cloud;
-  if (!c) return card("set-h-cloud", "클라우드 동기화 · AI JD 챗봇 (선택)", "AWS 계정이나 로그인 없이 사용할 수 있는 선택 확장 기능입니다.", [
-    el("p", { class: "lead small", style: "margin:0", text: "상태를 불러오는 중…" })
-  ]);
-  if (!ST.cloudUrl && c.apiBaseUrl) ST.cloudUrl = c.apiBaseUrl;
-  if (!ST.cloudUser && c.userId) ST.cloudUser = c.userId;
-  var saveAddon = function (patch, msg) {
-    if (!ST || ST.cloudSaving || busy()) return;
-    ST.cloudSaving = true; renderSettings();
-    updateCloudAddon(patch, function (ok) {
-      if (!ST) return;
-      ST.cloudSaving = false;
-      if (ok && S.cloud) {
-        ST.cloudUrl = S.cloud.apiBaseUrl || "";
-        ST.cloudUser = S.cloud.userId || "";
-        ST.cloudApiKey = "";
-        ST.cloudEncKey = "";
-        if (msg) toast(msg);
-      }
-      renderSettings();
-    });
-  };
-  return card("set-h-cloud", "클라우드 동기화 · AI JD 챗봇 (선택)",
-    "로그인이나 AWS 계정 없이 기본 서버를 통해 S3 백업 및 Bedrock JD 챗봇을 켤 수 있습니다. 꺼 두면 100% 로컬에서만 동작합니다.",
-    [
-      el("label", { class: "ck", style: "margin-bottom:10px" }, [
-        el("input", { type: "checkbox", "data-k": "set:cloud:on", checked: !!c.enabled, disabled: ST.cloudSaving || busy(),
-          onchange: function (ev) { saveAddon({ enabled: ev.target.checked }, ev.target.checked ? "클라우드 · JD 챗봇 기능을 켰습니다" : "클라우드 · JD 챗봇 기능을 껐습니다"); } }),
-        el("span", { class: "ck-t" }, [
-          el("span", { class: "ck-l", text: c.enabled ? "켜짐 (마스터 S3 동기화 · JD 챗봇 활성화)" : "꺼짐 (100% 로컬 전용)" }),
-          el("span", { class: "ck-s", text: "켜면 PC별 자동 생성 익명 ID로 S3 경로(users/<id>/master-record.json)를 분리해 사용합니다." })
-        ])
-      ]),
-      el("div", { class: "inline", style: "margin-top:8px" }, [
-        el("span", { class: "muted small", text: "익명 사용자 ID:" }),
-        inp("set:cloud:user", ST.cloudUser, function (v) { ST.cloudUser = v; }, { style: "max-width:240px", "aria-label": "익명 사용자 ID" }),
-        el("button", { type: "button", class: "btn sm", "data-k": "set:cloud:regen", disabled: ST.cloudSaving || busy(),
-          onclick: function () { saveAddon({ regenerateUserId: true }, "새 익명 사용자 ID를 발급했습니다"); }, text: "새 ID 발급" })
-      ]),
-      el("details", { style: "margin-top:10px" }, [
-        el("summary", { class: "muted small", style: "cursor:pointer", text: "고급 연결 설정 (직접 배포한 API 주소·키 지정)" }),
-        el("div", { style: "margin-top:8px;display:grid;gap:8px" }, [
-          inp("set:cloud:url", ST.cloudUrl, function (v) { ST.cloudUrl = v; }, { placeholder: "API Gateway URL", "aria-label": "API Gateway URL" }),
-          inp("set:cloud:key", ST.cloudApiKey, function (v) { ST.cloudApiKey = v; }, { type: "password", placeholder: c.hasApiKey ? "API 키 설정됨 (비워 두면 유지)" : "선택 API 키 (비우면 인증 없이 호출)", "aria-label": "API 키" }),
-          inp("set:cloud:enc", ST.cloudEncKey, function (v) { ST.cloudEncKey = v; }, { type: "password", placeholder: c.hasEncryptionKey ? "AES 암호화 키 설정됨 (비워 두면 유지)" : "선택 AES-256 암호화 키", "aria-label": "암호화 키" }),
-          el("div", { class: "inline" }, [
-            el("button", { type: "button", class: "btn sm primary", "data-k": "set:cloud:save", disabled: ST.cloudSaving || busy(), onclick: function () {
-              var patch = { apiBaseUrl: ST.cloudUrl, userId: ST.cloudUser };
-              if (ST.cloudApiKey) patch.apiKey = ST.cloudApiKey;
-              if (ST.cloudEncKey) patch.encryptionKey = ST.cloudEncKey;
-              saveAddon(patch, "연결 설정을 저장했습니다");
-            }, text: "연결 설정 저장" })
-          ])
-        ])
-      ])
-    ]);
 }
 function setOutput() {
   return card("set-h-o", "결과 폴더", null, [el("p", { class: "mono", style: "margin:0", text: ST.data.output }),
